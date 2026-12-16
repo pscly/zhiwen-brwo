@@ -81,3 +81,14 @@ jobs:
               raise SystemExit("文档引用了不存在的脚本：\n" + "\n".join(missing))
           print("文档里的脚本引用都有效 ✓")
           PY
+      - name: 生成 Hub 离线升级包
+        run: |
+          python -m pip wheel --no-deps ./hub --wheel-dir hub-dist
+          cd hub-dist
+          sha256sum *.whl > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zhiwen-hub-wheel
+          path: hub-dist/*
+          if-no-files-found: error
+          retention-days: 7

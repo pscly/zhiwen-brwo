@@ -266,7 +266,7 @@ if command -v node >/dev/null; then
   if out=$(node scripts/console-ui-check.cjs 2>&1); then
     pass "console-ui-check" "$(echo "$out"|grep -E '断言通过'|tail -1)"
   else
-    fail "console-ui-check" "$(echo "$out"|grep -E '失败项'|tail -1)"
+    fail "console-ui-check" "$(detail_of "$out")"
   fi
 else
   skipn "console-ui-check" "没有 node"

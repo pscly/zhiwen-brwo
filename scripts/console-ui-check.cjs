@@ -18,7 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 
-const REPO = '/root/1codes/zhiwen_brwo';
+const REPO = path.resolve(__dirname, '..');
 const HTML_PATH = path.join(REPO, 'hub/src/zw_hub/web/console.html');
 const CHROME = process.env.ZW_CHROME || '/opt/bsm-p0/ungoogled-chromium-150.0.7871.186-1-x86_64_linux/chrome';
 const SHOT = process.env.ZW_SHOT_DIR || '/tmp';
