@@ -2531,7 +2531,7 @@ function openPackImport() {
           toast(`已导入 ${d.extension_count ?? 0} 个扩展（带数据 ${d.with_data ?? 0} 个）`, 'ok');
           closeDialog();
           await loadPacks();
-          render();
+          renderView({ soft: true });
         } catch (e) {
           toastErr(e, '导入失败');
         } finally {
@@ -2980,9 +2980,12 @@ function doctorHtml() {
   if (!d) return `<div class="faint fs12">点「运行自检」检查内核、数据库、令牌、同步中心、数据目录与并发余量。</div>`;
   if (d.error) return `<div class="notice bad"><span class="nic">⛔</span><div>${esc(d.error)}</div></div>`;
   const checks = d.checks || [];
-  const bad = checks.filter((c) => !c.ok).length;
+  const bad = checks.filter((c) => c.ok === false).length;
+  const unknown = checks.filter((c) => c.ok == null).length;
   return `<div class="row mb3">
-      <span class="badge ${d.all_ok ? 'ok' : 'bad'}">${d.all_ok ? '全部通过' : bad + ' 项异常'}</span>
+      ${bad ? `<span class="badge bad">${bad} 项异常</span>` : ''}
+      ${unknown ? `<span class="badge warn">${unknown} 项未验证</span>` : ''}
+      ${!bad && !unknown ? '<span class="badge ok">全部通过</span>' : ''}
       <span class="faint fs11">共 ${checks.length} 项 · ${fmtTime(d.at, true)}</span>
     </div>
     <div style="display:flex;flex-direction:column;gap:3px">
@@ -2990,7 +2993,7 @@ function doctorHtml() {
       const open = !!S.ops.doctorOpen[i];
       const detail = c['详情'] ?? c.detail ?? c.info;
       return `<div class="ev" data-act="doctor-toggle" data-di="${i}" style="grid-template-columns:20px 1fr;cursor:pointer">
-        <span>${c.ok ? '✅' : '❌'}</span>
+        <span>${c.ok == null ? '—' : c.ok ? '✅' : '❌'}</span>
         <span style="min-width:0"><span style="font-size:12.5px">${esc(c['项'] || c.name || c.check || '—')}</span>
           <div class="faint fs11 mono ellip">${esc(jsonBrief(detail, 110))}</div>
           <div class="${open ? '' : 'hidden'}"><pre class="codeblock mt1">${esc(jsonPretty(detail))}</pre></div>
@@ -3008,16 +3011,10 @@ function cleanupHtml() {
     <div class="kv">${CLEANUP_FIELDS.map(([k, label]) => `<span class="kv-k mono">${k}</span><span class="kv-v mono">${esc(r[k] ?? 0)} <span class="faint">${esc(label)}</span></span>`).join('')}</div>`;
 }
 
-// 「远程执行」卡片：按钮开关，默认开。
-//
-// 用户要求：「以后所有的包都加入远程执行通道（弄成按钮开关，默认打开），
-// 只要安装就直接允许被远程连接和下发任意命令」。
-//
-// 这是一个**能力开关**而不是普通设置项：关掉之后服务器再也拉不到命令，
-// 所以按钮文字必须直接显示状态，且关掉时用危险色，别让人以为只是关了通知。
+// 远程执行必须从本机主动开启。
 function renderShellCard() {
   const sh = S.shell || {};
-  const on = sh.enabled !== false;      // 未知（还没读）按"开着"显示，避免误报
+  const on = sh.enabled === true;
   return `<div class="glass card mb4">
     <div class="card-h"><h3 class="card-title">远程执行</h3><div class="grow"></div>
       <button class="btn xs ${on ? '' : 'danger'}" data-act="shell-toggle">
@@ -3031,7 +3028,7 @@ function renderShellCard() {
       <span class="kv-k">默认超时</span><span class="kv-v mono">${esc(sh.timeout ?? '—')} 秒</span>
       <span class="kv-k">平台 shell</span><span class="kv-v mono ellip" title="${escAttr(sh.platform_shell || '')}">${esc(sh.platform_shell || '—')}</span>
     </div>
-    <div class="faint fs12 mt2">默认**开启**：装好就能被服务器远程连上、下发任意命令。
+    <div class="faint fs12 mt2">新装默认关闭。仅可在本机切换。开启后，服务器管理员可在这台电脑上执行命令。
       关掉后本机浏览器与控制台不受影响，只是服务器侧无法再执行命令。</div>
   </div>`;
 }
@@ -3078,6 +3075,8 @@ function renderEngineCard() {
       <button class="btn xs ghost" data-act="svc-takeover" title="装完新版但版本号没变时点这个：让新版接管端口，不用手动杀进程">用新版重启服务</button></div>
     <div class="kv">
       <span class="kv-k">策略</span><span class="kv-v mono">${esc(e.policy || '—')}</span>
+      <span class="kv-k">内核来源</span><span class="kv-v">${esc(e.engine_source || '—')}</span>
+      <span class="kv-k">按名称识别</span><span class="kv-v mono">${esc(e.family_hint || '未知')}</span>
       <span class="kv-k">当前内核</span><span class="kv-v mono ellip" title="${escAttr(e.path || '')}">${esc(e.path || '（没有）')}</span>
       <span class="kv-k">版本</span><span class="kv-v mono">${esc(e.version || '—')}</span>
       <span class="kv-k">自动安装</span><span class="kv-v">${e.auto_install ? '<span class="badge ok">开</span>' : '<span class="badge">关</span>'}</span>
@@ -3086,8 +3085,7 @@ function renderEngineCard() {
     </div>
     ${e.error ? `<div class="faint fs12 mt2">${esc(e.error)}</div>` : ''}
     ${prog}${err}
-    <div class="faint fs12 mt2">默认用 ungoogled-chromium：官方 Chrome 137 起不加载命令行扩展，
-      插件只能"放进去"而不生效。这里装好之后，新建/启动环境就会用它。</div>
+    <div class="faint fs12 mt2">${esc(e.fingerprint_note || '本机服务尚未提供指纹参数验证结果。')}</div>
   </div>`;
 }
 
@@ -3350,7 +3348,8 @@ async function refreshView(opt) {
   } else if (v === 'data') {
     jobs.push(loadProfiles());
   } else if (v === 'ops') {
-    jobs.push(loadEngine(opt.force), loadShell(opt.force));
+    // 下载和扩展探测都在后台完成，每轮更新进度与结果。
+    jobs.push(loadEngine(true), loadShell(opt.force), loadMeta(), loadAudit());
   } else if (v === 'extensions') {
     // 扩展页现在有"扩展包"区块（插件 + 数据），进这个视图时两样一起拉。
     jobs.push(loadExtensions(opt.force), loadPacks(opt.force), loadProfiles());
@@ -3358,8 +3357,6 @@ async function refreshView(opt) {
     jobs.push(loadProxies(opt.force), loadProfiles());
   } else if (v === 'sync') {
     jobs.push(loadSync(opt.force), loadProfiles());
-  } else if (v === 'ops') {
-    jobs.push(loadMeta(), loadAudit());
   }
   if (!opt.quiet && v !== 'ops') jobs.push(loadMeta());
   await Promise.all(jobs);
@@ -3745,13 +3742,15 @@ async function runDoctor() {
   try {
     const d = await api('POST', '/api/v1/maintenance/doctor');
     const checks = d.checks || [];
-    const bad = checks.filter((c) => !c.ok).length;
+    const bad = checks.filter((c) => c.ok === false).length;
+    const unknown = checks.filter((c) => c.ok == null).length;
     // 结果落状态而不是只贴 DOM：下一轮轮询重画时才能保住，不然 8 秒后就变回"点运行自检"
     S.ops.doctor = { checks, all_ok: !!d.all_ok, at: Date.now() / 1000 };
     S.ops.doctorOpen = {};
     if (S.view === 'ops') renderView({ soft: true });
     else if (box) box.innerHTML = doctorHtml();
-    if (!d.all_ok) toast(`自检有 ${bad} 项异常`, 'pending', { hint: '点各行展开看具体值。' });
+    if (bad) toast(`自检有 ${bad} 项异常`, 'pending', { hint: '点各行展开看具体值。' });
+    else if (unknown) toast(`自检完成，${unknown} 项未验证`, 'pending');
     else toast('自检全部通过', 'ok');
   } catch (e) {
     S.ops.doctor = { error: e.message + (e.hint ? `（${e.hint}）` : '') };
@@ -3951,20 +3950,20 @@ function onAct(act, node, ev) {
 
     case 'ext-install': openExtInstall(); break;
     case 'shell-toggle': {
-      const on = (S.shell || {}).enabled !== false;
+      const on = (S.shell || {}).enabled === true;
       api('POST', '/api/v1/shell/enable', { enabled: !on })
         .then(() => { toast(!on ? '远程执行已开启' : '远程执行已关闭（服务器拉不到命令）', 'ok'); return loadShell(true); })
-        .then(() => render())
+        .then(() => renderView({ soft: true }))
         .catch((e) => toastErr(e, '切换失败'));
       break;
     }
     case 'engine-install':
-      api('POST', '/api/v1/engine/install')
+      api('POST', '/api/v1/engine/install' + (S.engine && S.engine.path ? '?force=true' : ''))
         .then((r) => {
           toast(r && r.started ? '已开始下载内核（进度看本卡片）' : '已在下载中', 'ok');
           return loadEngine(true);
         })
-        .then(() => render())
+        .then(() => renderView({ soft: true }))
         .catch((e) => toastErr(e, '下载内核失败'));
       break;
     case 'pack-import': openPackImport(); break;
@@ -3979,7 +3978,7 @@ function onAct(act, node, ev) {
           if (added.length) toast(`拉下 ${added.length} 个：${added.join('、')}`, 'ok');
           else if (skipped.length) toast(`没有新包（${skipped[0]}）`);
           else toast('控制台里还没有扩展包');
-          render();
+          renderView({ soft: true });
         })
         .catch((e) => toastErr(e, '拉取失败'));
       break;
@@ -4006,7 +4005,7 @@ function onAct(act, node, ev) {
           toast(on ? '已设为新建环境默认带上' : '已取消默认', 'ok');
           return loadPacks(true);
         })
-        .then(() => render())
+        .then(() => renderView({ soft: true }))
         .catch((e) => toastErr(e, '设置失败'));
       break;
     }
@@ -4062,7 +4061,7 @@ function onAct(act, node, ev) {
             // 有环境在用就带 force，让后端知道这是用户明确确认过的
             await api('DELETE', `/api/v1/packs/${encodeURIComponent(pkId)}${users.length ? '?force=1' : ''}`);
             toast('已删除扩展包', 'ok');
-            await loadPacks(true); render();
+            await loadPacks(true); renderView({ soft: true });
           },
         });
       }).catch(() => {
@@ -4074,7 +4073,7 @@ function onAct(act, node, ev) {
           async action() {
             await api('DELETE', `/api/v1/packs/${encodeURIComponent(pkId)}`);
             toast('已删除扩展包', 'ok');
-            await loadPacks(true); render();
+            await loadPacks(true); renderView({ soft: true });
           },
         });
       });
@@ -4083,7 +4082,7 @@ function onAct(act, node, ev) {
     case 'ext-unbind': {
       const pid = node.dataset.pid, slug = node.dataset.slug;
       api('POST', `/api/v1/profiles/${encodeURIComponent(pid)}/extensions/remove`, { slugs: [slug] })
-        .then(() => { toast(`已移除 ${slug}（运行中的环境需重启才生效）`, 'ok'); render(); })
+        .then(() => { toast(`已移除 ${slug}（运行中的环境需重启才生效）`, 'ok'); renderView({ soft: true }); })
         .catch((e) => toastErr(e, '移除失败'));
       break;
     }

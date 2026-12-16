@@ -77,6 +77,24 @@ from zw_core.client import (
 _TRAY_AVAILABLE: bool | None = None
 
 
+def _engine_labels(eng: dict[str, Any]) -> tuple[str, str]:
+    """主卡显示扩展实测，第二行说明选择策略、名称线索与验证边界。"""
+    if not eng:
+        return "—", ""
+    d = eng.get("download") or {}
+    if d.get("state") in ("resolving", "downloading", "extracting", "verifying"):
+        return f"下载 {d.get('percent', 0)}%", "内核正在准备，完成后会自动刷新。"
+    if not eng.get("path"):
+        if d.get("state") == "error":
+            return "安装失败", "请在控制台的「运维」页查看内核安装错误。"
+        return "缺失", "可在控制台的「运维」页下载安装内核。"
+    loadable = eng.get("extensions_loadable")
+    status = ("可加载扩展" if loadable is True else "不加载扩展" if loadable is False else
+              "检测中" if eng.get("probe_pending") else "未检测")
+    return status, (f"内核策略 {eng.get('policy') or '—'}    "
+                    f"按名称识别 {eng.get('family_hint') or '未知'}    指纹参数未验证")
+
+
 def _tray_available() -> bool:
     global _TRAY_AVAILABLE
     if _TRAY_AVAILABLE is None:
@@ -299,6 +317,7 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
     # 内核：能不能加载扩展直接决定"插件是否会生效"，必须让用户在客户端里就看到。
     # 以前 `engine` 这个值从本机取到了却没展示（收集了没人用）。
     engine_text = tk.StringVar(value="—")
+    engine_note = tk.StringVar(value="")
 
     def log(text: str, level: str = "info") -> None:
         stamp = time.strftime("%H:%M:%S")
@@ -413,6 +432,7 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
         cell.grid(row=0, column=i, sticky="w", padx=(0, 26))
         ttk.Label(cell, textvariable=var, style="Big.TLabel").pack(anchor="w")
         ttk.Label(cell, text=label, style="CardDim.TLabel").pack(anchor="w")
+    ttk.Label(stat_card, textvariable=engine_note, style="CardDim.TLabel").pack(anchor="w", pady=(5, 0))
 
     # ── 环境 / 日志（两块本地面板）───────────────────────
     # 为什么用 Notebook 而不是继续往下堆：640 宽的单栏里，环境列表与日志
@@ -546,14 +566,14 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
     auto_chk.pack(side="left")
 
     def toggle_shell() -> None:
-        """远程命令行开关。默认开；关掉后服务器再也拉不到命令。"""
+        """仅在本机选择是否允许远程执行。"""
         want = bool(state.get("shell_var").get())
         try:
             import httpx
 
-            with httpx.Client(timeout=5) as c:
+            with httpx.Client(timeout=10, trust_env=False) as c:
                 r = c.post(
-                    f"http://127.0.0.1:{core.port}/api/v1/shell/enable",
+                    f"http://127.0.0.1:{core.live_port}/api/v1/shell/enable",
                     json={"enabled": want},
                     headers={"Authorization": f"Bearer {os.environ.get('ZW_ADMIN_TOKEN', '')}"},
                 )
@@ -563,19 +583,19 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
             else:
                 log(f"切换失败：HTTP {r.status_code}", "bad")
                 state["shell_var"].set(not want)
+                return
         except Exception as exc:
+            if state.get("core_on"):
+                state["shell_var"].set(not want)
+                log("无法确认远程执行开关，操作未生效，请检查本机服务", "bad")
+                return
             # 本机服务还没起来是常见情况：此时只记住选择，连上后生效
             log(f"开关已记录，连上后生效（{type(exc).__name__}）", "info")
         cfg["shell_enabled"] = want
         save_config(cfg)
 
-    # 远程执行通道：**按钮开关**（用户明确要求"弄成按钮开关，默认打开"）。
-    #
-    # 原来是个勾选框，容易被当成"高级选项"忽略掉。改成按钮后：
-    #   · 按钮文字直接显示当前状态（已开启 / 已关闭），一眼看得出
-    #   · 点一下就切换，立即推给本机 core（/api/v1/shell/enable）
-    #   · 默认开：装完就能被远程连、能下任意命令
-    state["shell_var"] = tk.BooleanVar(value=bool(cfg.get("shell_enabled", True)))
+    # 远程执行默认关闭，覆盖安装沿用本机选择。
+    state["shell_var"] = tk.BooleanVar(value=(cfg.get("shell_enabled") is True))
 
     def render_shell_btn() -> None:
         on = bool(state["shell_var"].get())
@@ -588,7 +608,7 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
         toggle_shell()
         render_shell_btn()
 
-    shell_btn = ttk.Button(toggle_row, text="远程执行：已开启", command=on_shell_btn)
+    shell_btn = ttk.Button(toggle_row, text="远程执行：已关闭", command=on_shell_btn)
     shell_btn.pack(side="left", padx=(14, 0))
     render_shell_btn()
 
@@ -693,39 +713,47 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
             else:
                 hb_text.set("心跳 · 等待首次" if not st_hb["error"] else "心跳 · 失败")
                 hb_label.configure(fg=WARN)
-        try:
-            st = core.stats() if state["core_on"] else None
+        if state.get("stats_loading"):
+            return
+        port = core.live_port
+
+        def read_stats() -> dict[str, Any]:
+            # LocalCore 只有 stats()，没有 engine()。用现有 CoreApi 访问真实端口，
+            # 并在后台读内核状态，避免 Windows 版本资源读取阻塞 Tk 主线程。
+            _, st, _ = api.stats()
+            _, eng, _ = api.call("GET", "/api/v1/engine", timeout=10)
+            return {"stats": st, "engine": eng}
+
+        def show_stats(data: dict[str, Any]) -> None:
+            state["stats_loading"] = False
+            if port != core.live_port:
+                return
+            st = data.get("stats") if state["core_on"] else None
+            eng = data.get("engine") if state["core_on"] else None
+            status, note = _engine_labels(eng or {})
+            engine_text.set(status)
+            engine_note.set(note)
             if not st:
                 env_total.set("—")
                 env_running.set("—")
                 port_used.set("—")
                 disk_used.set("—")
-                engine_text.set("—")
                 return
+            if isinstance(st.get("shell_enabled"), bool):
+                state["shell_var"].set(st["shell_enabled"])
+                render_shell_btn()
             env_total.set(str(st.get("profiles", "—")))
             env_running.set(f"{st.get('running', 0)} / {st.get('max_running', '—')}")
             pp = st.get("port_pool") or {}
             port_used.set(f"{pp.get('used', '—')}")
             disk_used.set(str(st.get("disk_human", "—")))
-            eng = core.engine() if state["core_on"] else None
-            if not eng:
-                engine_text.set("—")
-            elif (eng.get("download") or {}).get("state") in (
-                    "resolving", "downloading", "extracting", "verifying"):
-                d = eng.get("download") or {}
-                engine_text.set(f"下载 {d.get('percent', 0)}%")
-            elif not eng.get("path"):
-                engine_text.set("缺失")
-            elif eng.get("extensions_loadable") is True:
-                engine_text.set("可加载扩展")
-            elif eng.get("extensions_loadable") is False:
-                engine_text.set("不加载扩展")
-            elif eng.get("probe_pending"):
-                engine_text.set("检测中")
-            else:
-                engine_text.set("未检测")
-        except Exception:
-            pass
+
+        if state["core_on"]:
+            api.port = port
+            state["stats_loading"] = True
+            run_bg(read_stats, show_stats)
+        else:
+            show_stats({})
 
     # ── core 看护：本机服务掉了就自己拉起来 ──────────────────
     #
@@ -764,7 +792,7 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
 
         def work() -> dict:
             okk = core.start(device_id=state.get("device_id", ""),
-                             hub_url=state.get("base", ""))
+                             hub_url=state.get("base", ""), hub_token=cfg.get("token", ""))
             return {"ok": okk, "err": core.error}
 
         def done(res: dict) -> None:
@@ -822,7 +850,7 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
                 "core_alive": False,
                 "core_error": str(getattr(core, "error", "") or "")[:500],
                 "core_port": int(getattr(core, "port", 0) or 0),
-                "shell_enabled": bool(state.get("shell_var").get()),
+                "shell_enabled": False,
             }
         # 告诉服务器"从哪能连到我这台机器"。
         # core 在首选端口被占时会自动回退（client.LocalCore），
@@ -887,7 +915,7 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
             "engine": str((st.get("engine") or {}).get("version") or ""),
             "host_notice": str(st.get("host_notice") or ""),
             # 面板据此在设备行显示"命令行：开/关"，并决定终端输入框是否可写
-            "shell_enabled": bool(state.get("shell_var").get()),
+            "shell_enabled": bool(st.get("shell_enabled", False)),
         }
 
     def start_heartbeat(base: str, token: str, interval: int) -> None:
@@ -1023,7 +1051,7 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
             if not res.get("ok"):
                 return {"phase": "enroll_failed", "res": res, "info": info}
             log_bg("正在启动本机浏览器服务 …")
-            ok = core.start(device_id=state["device_id"], hub_url=base)
+            ok = core.start(device_id=state["device_id"], hub_url=base, hub_token=token)
             return {"phase": "started" if ok else "core_failed",
                     "res": res, "info": info}
 
@@ -1150,8 +1178,8 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
                     run_bg(core.take_over, _after_takeover)
             except Exception:  # noqa: BLE001 —— 提示失败不能影响已建立的连接
                 pass
-        # 配置里关掉的话，连上后立刻把 core 侧也关掉（默认值是开）
-        if not bool(cfg.get("shell_enabled", True)):
+        # 自建服务在启动前已应用开关。接管旧实例时补发关闭请求。
+        if core.attached and cfg.get("shell_enabled") is not True:
             run_bg(
                 lambda: _post_shell_disable(),
                 lambda _r: log("远程命令行按上次的设置保持关闭", "warn"),
@@ -1169,7 +1197,7 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
             set_phase("connected", "已连接")
         else:
             set_phase("pending", "等待服务器授权")
-            log("这台电脑还没被服务器允许。远程终端现在就能用，除此之外等管理员点「允许」。", "warn")
+            log("这台电脑还没被服务器允许。请在服务器面板点「允许」后再启动同步环境。", "warn")
             start_approval_watch(base, token)
 
         log(f"控制台 http://127.0.0.1:{core.port}", "ok")
@@ -1189,7 +1217,8 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
             import httpx
 
             httpx.post(
-                f"http://127.0.0.1:{core.port}/api/v1/shell/enable",
+                f"http://127.0.0.1:{core.live_port}/api/v1/shell/enable",
+                trust_env=False,
                 json={"enabled": False},
                 headers={"Authorization": f"Bearer {os.environ.get('ZW_ADMIN_TOKEN', '')}"},
                 timeout=5,
@@ -1273,8 +1302,8 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
         if running:
             ok = messagebox.askyesno(
                 "退出客户端",
-                "退出会停止本机的浏览器服务。\n"
-                "已经打开的浏览器窗口不会被强制关闭，但控制台和 CDP 网关会断开。\n\n确定退出？",
+                "退出会停止本机服务和受跨机租约保护的浏览器。\n"
+                "其他浏览器窗口会保留，控制台和 CDP 网关会断开。\n\n确定退出？",
             )
             if not ok:
                 return
@@ -1399,7 +1428,7 @@ def run_cli() -> int:
         print(f"注册失败：[{res.get('code')}] {res.get('error')}")
         return 1
     core = LocalCore(port=_resolve_core_port(cfg))
-    if not core.start(device_id=ensure_device_id(), hub_url=base):
+    if not core.start(device_id=ensure_device_id(), hub_url=base, hub_token=token):
         print(f"本机服务启动失败：{core.error}")
         return 1
     cfg.update({"server": base, "token": token, "device_id": ensure_device_id()})

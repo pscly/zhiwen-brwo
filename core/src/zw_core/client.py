@@ -39,6 +39,8 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
+from zw_core.services.hub import _direct_hub
+
 # 注意：这里用**绝对导入**（from zw_core import ...）。
 # 因为打包后这个文件是被 PyInstaller 当脚本直接执行的，没有包上下文，
 # 用相对导入（from . import x）会得到
@@ -106,20 +108,7 @@ def config_path() -> Path:
 # 安装器写下的"安装默认值"标记。装完之后客户端的第一次启动会读取它、
 # 把其中的键合并进配置、再把标记删掉。
 #
-# ## 为什么需要这么一个文件（2026-11-19 用户要求）
-#
-# 用户要求："以后所有的包都加入远程执行通道（弄成按钮开关，默认打开），
-# **只要安装就直接允许被远程连接和下发任意命令**"。
-#
-# 难点在于：老用户的 `client.json` 里可能留着 `"shell_enabled": false`
-# （他以前手动关过）。单纯把代码默认值改成 True 对他们无效 —— 因为配置里
-# 已经有显式的 false。而让安装器直接去改 client.json 又会把 server/token
-# 一起弄坏（JSON 不是能随便拼接的东西）。
-#
-# 所以走"标记文件"这条路：
-#   · 安装器只在装完时写一个很小的 JSON：{"shell_enabled": true}
-#   · 客户端启动时读到它就合并进配置、删掉标记
-#   · 不影响任何其它字段；重复安装是幂等的（标记只生效一次）
+# 清理旧安装包遗留的标记，升级不得覆盖本机的远程执行选择。
 INSTALL_DEFAULTS_FILE = ".install_defaults.json"
 
 
@@ -128,29 +117,9 @@ def install_defaults_path() -> Path:
 
 
 def apply_install_defaults(cfg: dict[str, Any]) -> dict[str, Any]:
-    """把安装器留下的默认值合并进配置（只生效一次）。
-
-    返回（可能被修改过的）配置。标记文件不存在时原样返回。
-    """
-    p = install_defaults_path()
-    if not p.exists():
-        return cfg
-    try:
-        incoming = json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(incoming, dict):
-            raise ValueError("不是对象")
-    except (OSError, ValueError, json.JSONDecodeError):
-        # 标记坏了就当没有，但别一直留着让用户反复踩
-        with contextlib.suppress(OSError):
-            p.unlink()
-        return cfg
-    cfg.update(incoming)
-    try:
-        save_config(cfg)
-    except OSError:
-        return cfg
+    """忽略旧版安装器的强制开启标记，保留用户配置。"""
     with contextlib.suppress(OSError):
-        p.unlink()
+        install_defaults_path().unlink()
     return cfg
 
 
@@ -424,7 +393,7 @@ def probe_server(base: str, timeout: float = 6.0) -> dict[str, Any]:
     import httpx
 
     try:
-        with httpx.Client(timeout=timeout) as c:
+        with httpx.Client(timeout=timeout, trust_env=not _direct_hub(base)) as c:
             info = c.get(f"{base}/v1/enroll-info")
             if info.status_code != 200:
                 return {"ok": False, "error": f"服务器返回 HTTP {info.status_code}（这不是知纹同步中心？）"}
@@ -445,7 +414,7 @@ def enroll(base: str, device_id: str, token: str = "", app_version: str = "") ->
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        with httpx.Client(timeout=12) as c:
+        with httpx.Client(timeout=12, trust_env=not _direct_hub(base)) as c:
             r = c.post(f"{base}/v1/devices/enroll", json=payload, headers=headers)
             body = r.json() if r.content else {}
             if r.status_code == 200 and body.get("ok"):
@@ -485,7 +454,7 @@ def heartbeat(
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        with httpx.Client(timeout=10) as c:
+        with httpx.Client(timeout=10, trust_env=not _direct_hub(base)) as c:
             r = c.post(f"{base}/v1/devices/heartbeat", headers=headers, json=extra or None)
             body = r.json() if r.content else {}
             if r.status_code == 200 and body.get("ok"):
@@ -573,7 +542,7 @@ class Heartbeat:
 def _proc_name(pid: int) -> str:
     """取进程名（用于"这到底是不是我们自己的程序"的判断）。"""
     try:
-        from .services.proc import run_hidden
+        from zw_core.services.proc import run_hidden
 
         if sys.platform == "win32":
             out = run_hidden(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
@@ -591,7 +560,7 @@ def _proc_name(pid: int) -> str:
 def _kill_pid(pid: int) -> bool:
     """结束一个进程。失败返回 False。"""
     try:
-        from .services import engines as _engines
+        from zw_core.services import engines as _engines
 
         return _engines.terminate(pid, grace=3) != "" or not _engines.pid_alive(pid)
     except Exception:  # noqa: BLE001
@@ -643,6 +612,8 @@ class LocalCore:
         # 接管到的那个实例的版本（空 = 同版本或没读出来）。与 `__version__` 不同就说明
         # 复用了一个旧 core —— 界面要据此提示，否则"升级了但版本没变"无从解释。
         self.attached_version = ""
+        self._connection = ("", "", None)
+        self.self_testing = False
 
     @property
     def live_port(self) -> int:
@@ -653,7 +624,7 @@ class LocalCore:
         try:
             import httpx
 
-            return httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=timeout).status_code == 200
+            return httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=timeout, trust_env=False).status_code == 200
         except Exception:
             return False
 
@@ -662,7 +633,7 @@ class LocalCore:
         try:
             import httpx
 
-            r = httpx.get(f"http://127.0.0.1:{port}/api/v1/meta", timeout=3)
+            r = httpx.get(f"http://127.0.0.1:{port}/api/v1/meta", timeout=3, trust_env=False)
             if r.status_code == 200:
                 return str(((r.json() or {}).get("data") or {}).get("version") or "")
         except Exception:  # noqa: BLE001 —— 读不到就当没版本，不影响复用
@@ -683,7 +654,7 @@ class LocalCore:
         if not self.attached:
             return False, "当前没有接管别的实例，不需要接管"
         port = self.live_port
-        from .services import engines as _engines
+        from zw_core.services import engines as _engines
 
         pid = _engines.port_owner_pid(port)
         if pid <= 0:
@@ -701,7 +672,7 @@ class LocalCore:
         self.attached = False
         self.attached_version = ""
         self.actual_port = 0
-        if not self.start():
+        if not self.start(*self._connection):
             return False, self.error or "用当前版本重启失败"
         return True, f"已接管端口 {port}，现在跑的是 {__version__}"
 
@@ -737,7 +708,8 @@ class LocalCore:
     def is_running(self) -> bool:
         return self._health_on(self.live_port)
 
-    def start(self, device_id: str = "", hub_url: str = "") -> bool:
+    def start(self, device_id: str = "", hub_url: str = "", hub_token: str | None = None) -> bool:
+        self._connection = (device_id, hub_url, hub_token)
         # 已在跑（自己之前起的，或用户另开了一个）：复用，不要起第二个。
         #
         # ## 但必须校验版本（2026-11-19 云电脑真机）
@@ -803,6 +775,16 @@ class LocalCore:
             from zw_core import config as _cfg
 
             _cfg.reset_settings()
+            settings = _cfg.get_settings()
+            if self.self_testing:
+                settings.engine_auto_install = False
+                settings.host = "127.0.0.1"
+                settings.hub_url = ""
+                settings.shell_enabled = False
+            if hub_token is not None:
+                settings.hub_token = hub_token
+            if device_id and "ZW_SHELL_ENABLED" not in os.environ:
+                settings.shell_enabled = load_config().get("shell_enabled") is True
             from zw_core import db as _db
 
             _db.reset_db()
@@ -841,7 +823,9 @@ class LocalCore:
             import uvicorn
 
             from zw_core.config import get_settings
-            from zw_core.main import app as core_app
+            from zw_core.main import create_app
+
+            core_app = create_app()
 
             # log_config=None 很关键：uvicorn 默认会用 dictConfig 重配日志，
             # 而它的 "default" formatter 构造时会调 sys.stdout.isatty()。
@@ -859,6 +843,7 @@ class LocalCore:
                 port=self.port,
                 log_level="info",
                 access_log=False,
+                proxy_headers=False,
                 log_config=None,
             )
             self.server = uvicorn.Server(config)
@@ -891,7 +876,7 @@ class LocalCore:
         try:
             import httpx
 
-            r = httpx.get(f"http://127.0.0.1:{self.live_port}/api/v1/stats", timeout=3)
+            r = httpx.get(f"http://127.0.0.1:{self.live_port}/api/v1/stats", timeout=3, trust_env=False)
             if r.status_code == 200:
                 return (r.json() or {}).get("data")
         except Exception:
@@ -901,7 +886,12 @@ class LocalCore:
     def stop(self) -> None:
         # `attached` = 这个实例只是连到别人已经跑着的 core 上，关它不该把别人的服务停掉
         if self.server is not None and not self.attached:
+            from zw_core.services.manager import stop_leased_browsers
+
+            stop_leased_browsers()
             self.server.should_exit = True
+            if self.thread and self.thread is not threading.current_thread():
+                self.thread.join(timeout=5)
             self.server = None
         self.attached = False
 
@@ -1110,7 +1100,7 @@ def run_cli() -> int:
         print(f"注册失败：[{res.get('code')}] {res.get('error')}")
         return 1
     core = LocalCore(port=_resolve_core_port(cfg))
-    if not core.start(device_id=ensure_device_id(), hub_url=base):
+    if not core.start(device_id=ensure_device_id(), hub_url=base, hub_token=token):
         print(f"本机服务启动失败：{core.error}")
         return 1
     cfg.update({"server": base, "token": token, "device_id": ensure_device_id()})
@@ -1301,17 +1291,18 @@ def selftest(show_dialog: bool = True) -> int:
         _sys.stdout = None
         _sys.stderr = None
         core = LocalCore(port=port)
+        core.self_testing = True
         try:
             ok = core.start()
             if not ok:
                 raise RuntimeError(core.error or "本机服务启动失败")
-            r = httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=5)
+            r = httpx.get(f"http://127.0.0.1:{core.live_port}/healthz", timeout=5, trust_env=False)
             if r.status_code != 200:
                 raise RuntimeError(f"/healthz 返回 {r.status_code}")
         finally:
             core.stop()
             _sys.stdout, _sys.stderr = real_out, real_err
-        return f"无控制台环境下启动成功（端口 {port}）"
+        return f"无控制台环境下启动成功（端口 {core.live_port}）"
 
     chk("本机服务可启动（无控制台）", _core_boot)
 

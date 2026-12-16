@@ -402,6 +402,7 @@ def delete_blob(pid: str, rev: int) -> dict[str, Any]:
 
 # ── latest 指针 ───────────────────────────────────────────
 class LatestBody(BaseModel):
+    base_revision: int | None = Field(default=None, ge=0, description="上传前的最新版本，空库为 0")
     revision: int = Field(ge=1, description="要指向的版本号")
     force: bool = Field(default=False, description="允许回退或覆盖（谨慎）")
 
@@ -417,7 +418,7 @@ def get_latest(pid: str, if_none_match: str = Header(default="")) -> JSONRespons
 
 @app.put("/v1/latest/{pid}", dependencies=[Auth], summary="推进最新版本指针")
 def put_latest(pid: str, body: LatestBody) -> dict[str, Any]:
-    payload = store().set_latest(pid, body.revision, force=body.force)
+    payload = store().set_latest(pid, body.revision, force=body.force, base_revision=body.base_revision)
     return ok(payload)
 
 
@@ -1417,7 +1418,8 @@ def run() -> None:
         host=s.host,
         port=s.port,
         log_level=s.log_level.lower(),
-        access_log=True,
+        access_log=False,
+        proxy_headers=False,
     )
 
 
@@ -1438,6 +1440,9 @@ async def device_ws(websocket: WebSocket) -> None:
     """
     dev = (websocket.headers.get("x-zw-device") or "").strip()
     await websocket.accept()
+    if not get_settings().shell_enabled:
+        await websocket.close(code=1008, reason="SHELL_DISABLED")
+        return
     if not dev:
         await websocket.close(code=1008, reason="device-required")
         return
@@ -1480,7 +1485,7 @@ async def device_ws(websocket: WebSocket) -> None:
         logger.debug("设备 %s 的终端通道异常：%s", dev, exc)
     finally:
         keepalive.cancel()
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(asyncio.CancelledError, Exception):
             await keepalive
         await term_relay().detach(link)
         logger.info("设备 %s 的实时终端通道已断开", dev)
@@ -1512,6 +1517,9 @@ async def console_term_ws(websocket: WebSocket, device_id: str) -> None:
         return
 
     await websocket.accept()
+    if not s.shell_enabled:
+        await websocket.close(code=1008, reason="SHELL_DISABLED")
+        return
     if not term_relay().online(device_id):
         await websocket.send_text(json.dumps({
             "t": "device_offline",

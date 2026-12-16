@@ -13,10 +13,12 @@ logs/                             访问日志
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -66,6 +68,30 @@ class BlobMeta:
         return asdict(self)
 
 
+# Hub 单进程中同步路由可能运行在不同工作线程。版本检查和文件替换必须串行。
+_snapshot_lock = threading.RLock()
+
+
+def _snapshot_write(method):
+    @functools.wraps(method)
+    def guarded(*args, **kwargs):
+        with _snapshot_lock:
+            return method(*args, **kwargs)
+    return guarded
+
+
+# 与快照写入独立。FastAPI 的同步路由会并发执行，必须把判断和落盘放进同一临界区。
+_lease_lock = threading.Lock()
+
+
+def _lease_operation(method):
+    @functools.wraps(method)
+    def guarded(*args, **kwargs):
+        with _lease_lock:
+            return method(*args, **kwargs)
+    return guarded
+
+
 class Store:
     def __init__(self, root: Path, keep_revisions: int = 10) -> None:
         self.root = root
@@ -83,6 +109,7 @@ class Store:
     def _meta_path(self, pid: str, rev: int) -> Path:
         return self.blobs / pid / f"v{rev}.meta.json"
 
+    @_snapshot_write
     def put_blob(
         self,
         pid: str,
@@ -138,6 +165,7 @@ class Store:
                 revs.append(int(m.group(1)))
         return sorted(revs)
 
+    @_snapshot_write
     def delete_blob(self, pid: str, rev: int) -> None:
         for p in (self._blob_path(pid, rev), self._meta_path(pid, rev)):
             if p.exists():
@@ -147,17 +175,25 @@ class Store:
         if self.keep <= 0:
             return
         revs = self.list_revisions(pid)
+        # 上传和发布分两次请求，不能在新指针生效前清掉当前快照。
+        ptr = self.latest / f"{pid}.json"
+        current = self.get_latest(pid)["revision"] if ptr.exists() else None
         for rev in revs[: max(0, len(revs) - self.keep)]:
-            self.delete_blob(pid, rev)
+            if rev != current:
+                self.delete_blob(pid, rev)
 
     # ── latest 指针 ───────────────────────────────────────
-    def set_latest(self, pid: str, rev: int, force: bool = False) -> dict[str, Any]:
+    @_snapshot_write
+    def set_latest(self, pid: str, rev: int, force: bool = False,
+                   *, base_revision: int | None = None) -> dict[str, Any]:
         valid_id(pid)
         ptr = self.latest / f"{pid}.json"
-        current: dict[str, Any] | None = None
-        if ptr.exists():
-            current = json.loads(ptr.read_text(encoding="utf-8"))
-            if current.get("revision", 0) >= rev and not force:
+        current = self.get_latest(pid) if ptr.exists() else {}
+        actual = current.get("revision", 0)
+        if base_revision is not None and base_revision != actual:
+            raise HubError(409, "SYNC_BASE_CHANGED", f"远端基线已从 v{base_revision} 变为 v{actual}，拒绝发布")
+        if current:
+            if actual >= rev and not force:
                 raise HubError(
                     409,
                     "REVISION_NOT_MONOTONIC",
@@ -174,6 +210,7 @@ class Store:
             "updated_at": time.time(),
         }
         atomic_write(ptr, json.dumps(payload, ensure_ascii=False, indent=2).encode())
+        self._prune(pid)
         return payload
 
     def get_latest(self, pid: str) -> dict[str, Any]:
@@ -186,6 +223,7 @@ class Store:
     def _lease_path(self, pid: str) -> Path:
         return self.leases / f"{valid_id(pid)}.json"
 
+    @_lease_operation
     def acquire_lease(self, pid: str, owner: str, kind: str, ttl: int) -> dict[str, Any]:
         valid_id(pid)
         now = time.time()
@@ -211,6 +249,7 @@ class Store:
         atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=2).encode())
         return payload
 
+    @_lease_operation
     def heartbeat_lease(self, pid: str, owner: str) -> dict[str, Any]:
         path = self._lease_path(pid)
         if not path.exists():
@@ -218,10 +257,14 @@ class Store:
         cur = json.loads(path.read_text(encoding="utf-8"))
         if cur.get("owner") != owner:
             raise HubError(409, "LEASE_OWNER_MISMATCH", f"{pid} 的租约属于 {cur.get('owner')}")
-        cur["heartbeat"] = time.time()
+        now = time.time()
+        if now >= float(cur["heartbeat"]) + float(cur["ttl"]):
+            raise HubError(404, "LEASE_NOT_FOUND", f"{pid} 的租约已经过期，请重新获取")
+        cur["heartbeat"] = now
         atomic_write(path, json.dumps(cur, ensure_ascii=False, indent=2).encode())
         return cur
 
+    @_lease_operation
     def release_lease(self, pid: str, owner: str) -> None:
         path = self._lease_path(pid)
         if not path.exists():
@@ -231,6 +274,7 @@ class Store:
             raise HubError(409, "LEASE_OWNER_MISMATCH", f"{pid} 的租约属于 {cur.get('owner')}")
         path.unlink()
 
+    @_lease_operation
     def get_lease(self, pid: str) -> dict[str, Any] | None:
         path = self._lease_path(pid)
         if not path.exists():

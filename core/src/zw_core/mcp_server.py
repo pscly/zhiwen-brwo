@@ -416,7 +416,7 @@ def _doctor(_: dict[str, Any]) -> Any:
     eng = mgr._engine_summary()
     checks = [
         {"项": "浏览器内核", "ok": eng["ok"], "详情": eng},
-        {"项": "指纹内核", "ok": bool(eng.get("fingerprint_supported")), "详情": "支持 --fingerprint" if eng.get("fingerprint_supported") else "当前内核不认 --fingerprint，环境之间只有 cookie 隔离"},
+        {"项": "指纹内核", "ok": eng["fingerprint_supported"], "详情": eng["fingerprint_note"]},
         {"项": "数据库", "ok": get_db().integrity_ok(), "详情": str(s.db_path)},
         {"项": "数据目录", "ok": Path(s.root).exists(), "详情": str(s.root)},
     ]
@@ -425,7 +425,7 @@ def _doctor(_: dict[str, Any]) -> Any:
             checks.append({"项": "同步中心", "ok": True, "详情": HubClient(s.hub_url, s.hub_token).health()})
         except Exception as exc:
             checks.append({"项": "同步中心", "ok": False, "详情": str(exc)})
-    return {"checks": checks, "all_ok": all(c["ok"] for c in checks)}
+    return {"checks": checks, "all_ok": all(c["ok"] is not False for c in checks)}
 
 
 @tool("zw_read_logs", "读取某个环境的浏览器日志与事件日志尾部，排错用。", _obj({"profile": {"type": "string"}, "tail": {"type": "integer"}}, ["profile"]))

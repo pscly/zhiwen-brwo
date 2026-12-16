@@ -453,7 +453,7 @@ def main() -> int:
         # 用户要求"弄成按钮开关，默认打开"。这里验：GUI 里是个按钮（不是勾选框），
         # 文案直接反映状态，关掉时用危险色。
         gui_src = (ROOT / "core" / "src" / "zw_core" / "gui.py").read_text(encoding="utf-8")
-        check("GUI 用按钮而不是勾选框", 'text="远程执行：已开启"' in gui_src)
+        check("GUI 用按钮而不是勾选框", 'text="远程执行：已关闭"' in gui_src)
         check("按钮文案反映状态（已开启/已关闭）", "已关闭" in gui_src and "已开启" in gui_src)
         check("关掉时用危险色", "Danger.TButton" in gui_src)
 

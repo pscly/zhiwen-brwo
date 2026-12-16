@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -39,7 +40,8 @@ from typing import Any
 from ..config import get_settings
 from ..db import get_db
 from . import engines, proxy as proxysvc
-from .leases import LeaseBusy, LocalLease
+from .hub import HubError
+from .leases import LeaseBusy, LocalLease, ProfileLease, operation
 
 logger = logging.getLogger("zw.lifecycle")
 
@@ -418,14 +420,6 @@ def create_profile(payload: dict[str, Any], profile_id: str | None = None) -> di
     if len(name) > 64:
         raise ProfileError("INVALID_NAME", "环境名不要超过 64 个字符")
     _validate(payload)
-    with get_db().conn() as c:
-        if c.execute("SELECT 1 FROM profiles WHERE name=?", (name,)).fetchone():
-            if profile_id:
-                # 导入时同名冲突：自动加后缀，避免打断导入
-                name = f"{name}-{profile_id[:6]}"
-            else:
-                raise ProfileError("NAME_TAKEN", f"环境名已存在：{name}", status=409)
-
     pid = profile_id or uuid.uuid4().hex[:20]
     now = time.time()
     seed = int(payload.get("fp_seed") or 0) or allocate_seed()
@@ -440,6 +434,20 @@ def create_profile(payload: dict[str, Any], profile_id: str | None = None) -> di
         pass  # 环境可以先建，启动时再要求引擎
 
     with get_db().conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if c.execute("SELECT 1 FROM profiles WHERE name=? AND id<>?", (name, profile_id or "")).fetchone():
+            if profile_id:
+                # 同 id 原地导入保持原名；其它环境即使占了候选后缀，也不能被 REPLACE。
+                base = name
+                index = 1
+                while True:
+                    suffix = f"-{profile_id[:6]}" + (f"-{index}" if index > 1 else "")
+                    name = base[:64 - len(suffix)] + suffix
+                    if not c.execute("SELECT 1 FROM profiles WHERE name=? AND id<>?", (name, profile_id)).fetchone():
+                        break
+                    index += 1
+            else:
+                raise ProfileError("NAME_TAKEN", f"环境名已存在：{name}", status=409)
         c.execute(
             """INSERT OR REPLACE INTO profiles (
                 id,name,group_name,tags,note,engine_path,engine_version,
@@ -574,6 +582,17 @@ def _clean_proxy_for_store(payload: dict[str, Any]) -> str:
     return spec.upstream if spec else ""
 
 
+def _serialized(method):
+    """别名和 ID 必须落在同一把锁上。先锁再重新读取环境，避免使用等待前的旧状态。"""
+    @functools.wraps(method)
+    def guarded(ref: str, *args, **kwargs):
+        pid = get_profile(ref)["id"]
+        with operation(pid):
+            return method(pid, *args, **kwargs)
+    return guarded
+
+
+@_serialized
 def update_profile(ref: str, payload: dict[str, Any]) -> dict[str, Any]:
     p = get_profile(ref)
     if "fp_seed" in payload:
@@ -587,6 +606,10 @@ def update_profile(ref: str, payload: dict[str, Any]) -> dict[str, Any]:
         raise ProfileError("UNKNOWN_FIELDS", f"不认识的字段：{'、'.join(sorted(bad))}")
     if p["state"] in ("starting", "stopping"):
         raise ProfileError("STATE_CONFLICT", f"环境正在 {p['state']}，等它稳定后再改", status=409)
+    if p["state"] == "running" and any(
+        key in payload and bool(payload[key]) != p.get(key) for key in ("sync_enabled", "ephemeral")
+    ):
+        raise ProfileError("STATE_CONFLICT", "请先停止环境，再修改同步或临时模式", status=409)
     _validate(payload)
 
     clean = dict(payload)
@@ -626,6 +649,7 @@ def update_profile(ref: str, payload: dict[str, Any]) -> dict[str, Any]:
     return fresh
 
 
+@_serialized
 def reset_fingerprint(ref: str, confirm: str) -> dict[str, Any]:
     p = get_profile(ref)
     if confirm != p["name"]:
@@ -643,6 +667,7 @@ def reset_fingerprint(ref: str, confirm: str) -> dict[str, Any]:
     return get_profile(p["id"])
 
 
+@_serialized
 def delete_profile(ref: str, purge: bool = False) -> dict[str, Any]:
     p = get_profile(ref)
     if p["state"] in ("running", "starting"):
@@ -750,7 +775,7 @@ def _adopt_if_running(p: dict[str, Any]) -> dict[str, Any] | None:
         try:
             import httpx
 
-            r = httpx.get(f"http://127.0.0.1:{cand}/json/version", timeout=2.0)
+            r = httpx.get(f"http://127.0.0.1:{cand}/json/version", timeout=2.0, trust_env=False)
             if r.status_code != 200:
                 continue
             w = str((r.json() or {}).get("webSocketDebuggerUrl") or "")
@@ -764,30 +789,62 @@ def _adopt_if_running(p: dict[str, Any]) -> dict[str, Any] | None:
 
     # 第 3 条：持有端口的必须是**本环境**的浏览器
     owner = engines_svc.port_owner_pid(port)
-    if owner > 0:
-        try:
-            cmd = engines_svc.browser_cmdline(owner)
-        except Exception:  # noqa: BLE001
-            cmd = ""
-        if not cmd:
-            # 查不到命令行就不敢认（宁可让用户手动停掉再起，也别串号）
-            logger.warning("环境 %s 的端口 %s 有响应，但查不到持有进程命令行，不接管",
-                           p.get("name"), port)
-            return None
-        want = str(udd.resolve()).lower()
-        if want not in cmd.lower():
-            logger.warning("环境 %s 的 udd 文件写着端口 %s，但该端口属于别的进程，不接管",
-                           p.get("name"), port)
-            return None
+    if owner <= 0:
+        return None  # 无法核实归属时不能接管，更不能在租约失效后终止未知进程
+    try:
+        cmd = engines_svc.browser_cmdline(owner)
+    except Exception:  # noqa: BLE001
+        cmd = ""
+    if not cmd:
+        # 查不到命令行就不敢认（宁可让用户手动停掉再起，也别串号）
+        logger.warning("环境 %s 的端口 %s 有响应，但查不到持有进程命令行，不接管",
+                       p.get("name"), port)
+        return None
+    want = str(udd.resolve()).lower()
+    if want not in cmd.lower():
+        logger.warning("环境 %s 的 udd 文件写着端口 %s，但该端口属于别的进程，不接管",
+                       p.get("name"), port)
+        return None
 
     logger.info("接管已在运行的浏览器 环境=%s port=%s pid=%s", p.get("name"), port, owner)
     _update(p["id"], state="running", pid=owner or None, cdp_port=port)
     return {"port": port, "ws": ws, "adopted": True}
 
 
-def start(ref: str, urls: list[str] | None = None, wait: bool = True) -> dict[str, Any]:
+def _acquire_run(p: dict[str, Any]) -> ProfileLease:
     s = get_settings()
+    remote = bool(s.hub_url and s.sync_enabled and p.get("sync_enabled") and not p.get("ephemeral"))
+    try:
+        return ProfileLease.acquire(profile_dir(p["id"]), "run", remote=remote)
+    except LeaseBusy as exc:
+        raise ProfileError("PROFILE_BUSY", f"{p['name']} 正被本机其他进程持有，{exc}", 409) from exc
+    except HubError as exc:
+        raise ProfileError(exc.code, f"未取得跨机运行租约：{exc.message}", exc.status or 502) from exc
+
+
+def _release_run(pid: str) -> None:
+    guard = ProfileLease.current(profile_dir(pid))
+    if guard:
+        guard.release("run")
+
+
+@_serialized
+def start(ref: str, urls: list[str] | None = None, wait: bool = True) -> dict[str, Any]:
     p = get_profile(ref)
+    guard = _acquire_run(p)
+    try:
+        return _start_locked(p, urls, guard)
+    except BaseException:
+        # 端口池耗尽、目录不可写、参数构造失败等都必须释放。若浏览器已启动，
+        # 后续返回信息构建失败也不可提前放开跨机租约。
+        if get_profile(ref)["state"] != "running":
+            guard.release("run")
+        raise
+
+
+def _start_locked(p: dict[str, Any], urls: list[str] | None, guard: ProfileLease) -> dict[str, Any]:
+    ref = p["id"]
+    s = get_settings()
     if p["state"] in ("running", "starting"):
         return {"profile": p, "already_running": True, "cdp": cdp_info(p)}
 
@@ -795,7 +852,11 @@ def start(ref: str, urls: list[str] | None = None, wait: bool = True) -> dict[st
     # 先试接管，成功了就别再拉第二个。
     adopted = _adopt_if_running(p)
     if adopted:
+        from .. import gateway
+
         p = get_profile(ref)
+        pool().reserve(adopted["port"], ref)
+        gateway.ROUTER.register(ref, adopted["port"], p["name"])
         return {
             "profile": p,
             "already_running": True,
@@ -815,38 +876,6 @@ def start(ref: str, urls: list[str] | None = None, wait: bool = True) -> dict[st
         _update(p["id"], restart_count=0)
         p = get_profile(p["id"])
 
-    lease = LocalLease(profile_dir(p["id"]))
-    try:
-        lease.acquire("run")
-    except LeaseBusy as exc:
-        # **先试着自己清掉死租约，再决定报不报错**（2026-11-22 云电脑实测）。
-        #
-        # core 被 kill / 客户端重启后，租约里写的持有者是那个**已经死掉的旧 core**，
-        # 但它还能挡 90 秒。用户看到的是"环境被占用（剩余 49 秒），请用
-        # zw profile unlock"——一个普通用户根本不知道那是什么命令。
-        #
-        # 持有进程真的不在了就自动接管；只有活着的进程才该拦住我们。
-        if lease.reap_if_stale():
-            logger.info("环境 %s 的旧租约持有者已不在，已自动清理后重试", p.get("name"))
-            try:
-                lease.acquire("run")
-            except LeaseBusy as exc2:
-                raise ProfileError(
-                    "PROFILE_BUSY",
-                    f"{p['name']} 正被 {exc2.owner} 占用（{exc2.kind}，剩余 {exc2.remain} 秒）。"
-                    "那个进程还活着 —— 先在它那边停掉这个环境；确实确定它卡死了，"
-                    "再用 zw profile unlock 强制释放。",
-                    status=409,
-                ) from exc2
-        else:
-            raise ProfileError(
-                "PROFILE_BUSY",
-                f"{p['name']} 正被 {exc.owner} 占用（{exc.kind}，剩余 {exc.remain} 秒）。"
-                "那个进程还活着 —— 先在它那边停掉这个环境；确实确定它卡死了，"
-                "再用 zw profile unlock 强制释放。",
-                status=409,
-            ) from exc
-
     # **先校验代理，再找内核**。
     #
     # 顺序有讲究：代理串写错（`socks5://66.80.12 0.66:20000` 中间多空格）是
@@ -857,13 +886,11 @@ def start(ref: str, urls: list[str] | None = None, wait: bool = True) -> dict[st
     try:
         pre_row = _prepare_launch(p)
     except proxysvc.ProxyError as exc:
-        lease.release()
         raise ProfileError(exc.code, exc.message, status=422) from exc
 
     try:
         chrome = engines.find_chrome(s)
     except engines.EngineError as exc:
-        lease.release()
         raise ProfileError(exc.code, exc.message, status=422) from exc
 
     udd = udd_path(p["id"])
@@ -901,8 +928,12 @@ def start(ref: str, urls: list[str] | None = None, wait: bool = True) -> dict[st
     last_exc: Exception | None = None
     for attempt in range(1, max_tries + 1):
         port = pool().allocate(p["id"], exclude=tried_ports)
-        cmdline = engines.build_cmdline(chrome, udd, port, row, extra_args=s.chrome_extra_args)
-        _update(p["id"], state="starting", cdp_port=port, last_error="")
+        try:
+            cmdline = engines.build_cmdline(chrome, udd, port, row, extra_args=s.chrome_extra_args)
+            _update(p["id"], state="starting", cdp_port=port, last_error="")
+        except BaseException:
+            pool().release(port)
+            raise
         logger.info("启动环境 name=%s port=%s（第 %d 次尝试）", p["name"], port, attempt)
         try:
             proc = engines.spawn(cmdline, profile_dir(p["id"]) / "browser.log",
@@ -910,12 +941,12 @@ def start(ref: str, urls: list[str] | None = None, wait: bool = True) -> dict[st
         except OSError as exc:
             pool().release(port)
             _update(p["id"], state="failed", last_error=str(exc))
-            lease.release()
             raise ProfileError("SPAWN_FAILED", f"拉起浏览器失败：{exc}", status=500) from exc
 
-        _update(p["id"], pid=proc.pid)
         try:
+            _update(p["id"], pid=proc.pid)
             ws_url, http_url = engines.wait_ready(port, timeout=s.launch_timeout, proc=proc, udd=udd)
+            guard.check()
             last_exc = None
             break
         except engines.EngineError as exc:
@@ -926,11 +957,17 @@ def start(ref: str, urls: list[str] | None = None, wait: bool = True) -> dict[st
             # 只有"端口相关"的错才值得换端口重试；其它（内核崩、权限）重试也没用
             if exc.code not in ("PORT_MISMATCH", "PORT_EXHAUSTED") or attempt >= max_tries:
                 _update(p["id"], state="failed", pid=None, cdp_port=None, last_error=exc.message)
-                lease.release()
                 get_db().audit("profile.start", p["id"], result="fail", error=exc.message)
                 raise ProfileError(exc.code, exc.message, status=500) from exc
             logger.warning("端口 %s 不可用（%s），换一个端口重试（第 %d/%d 次）",
                            port, exc.code, attempt, max_tries)
+        except BaseException as exc:
+            engines.terminate(proc.pid, grace=2)
+            pool().release(port)
+            _update(ref, state="failed", pid=None, cdp_port=None, last_error="启动未完成，已停止浏览器")
+            if isinstance(exc, HubError):
+                raise ProfileError(exc.code, f"启动期间无法确认跨机租约：{exc.message}", exc.status or 502) from exc
+            raise
 
     if last_exc is not None:
         # 已经把 `tried_ports` 里的端口都换过一遍还是不行 —— 告诉用户这一点，
@@ -940,7 +977,6 @@ def start(ref: str, urls: list[str] | None = None, wait: bool = True) -> dict[st
             msg += (f"（已自动换过 {len(tried_ports)} 个端口："
                     f"{'、'.join(str(x) for x in sorted(tried_ports))}，都不行）")
         _update(p["id"], state="failed", pid=None, cdp_port=None, last_error=msg)
-        lease.release()
         raise ProfileError(last_exc.code, msg, status=500) from last_exc
 
     from .. import gateway
@@ -991,9 +1027,11 @@ def start(ref: str, urls: list[str] | None = None, wait: bool = True) -> dict[st
     return out
 
 
+@_serialized
 def stop(ref: str, force: bool = False) -> dict[str, Any]:
     p = get_profile(ref)
     if p["state"] not in ("running", "starting", "crashed", "failed", "stopping"):
+        _release_run(p["id"])
         # 本来就没在跑：没有标签可抓，但也要**说明**这一点，
         # 而不是让调用方从"没有 remembered 字段"去猜。
         return {"profile": p, "already_stopped": True,
@@ -1060,8 +1098,8 @@ def stop(ref: str, force: bool = False) -> dict[str, Any]:
         proxyrelay.pool().cleanup(keep)
     except Exception as exc:  # noqa: BLE001 —— 清理失败不该让"停止"失败
         logger.warning("清理本地代理中继失败（不影响停止）：%s", exc)
-    # 明确要释放，不能因为 owner 不匹配而失败
-    LocalLease(profile_dir(p["id"])).force_release()
+    # pull 持有 sync 时会先停再启动，不能把外层同步租约也释放掉。
+    _release_run(p["id"])
     if p.get("ephemeral"):
         # 临时环境：stop 即销毁数据（这是"用完就扔"环境的定义）
         shutil.rmtree(udd_path(p["id"]), ignore_errors=True)
@@ -1075,6 +1113,7 @@ def stop(ref: str, force: bool = False) -> dict[str, Any]:
             "remembered": remembered}
 
 
+@_serialized
 def restart(ref: str, urls: list[str] | None = None) -> dict[str, Any]:
     p = get_profile(ref)
     old_port = p.get("cdp_port") or 0
@@ -1235,7 +1274,7 @@ def local_ws(profile: dict[str, Any]) -> str | None:
     try:
         import httpx
 
-        r = httpx.get(f"http://127.0.0.1:{profile['cdp_port']}/json/version", timeout=4)
+        r = httpx.get(f"http://127.0.0.1:{profile['cdp_port']}/json/version", timeout=4, trust_env=False)
         return r.json().get("webSocketDebuggerUrl")
     except Exception:
         return None
@@ -1331,20 +1370,16 @@ def export_profile(ref: str, password: str | None = None, cross_machine: bool = 
     cookies: list[dict[str, Any]] = []
     storage: dict[str, Any] = {}
     ws = local_ws(p)
+    if was_running and not ws:
+        raise ProfileError("SYNC_CAPTURE_FAILED", "没有可用的浏览器调试连接，已停止导出", status=502)
     if ws:
         try:
             from . import cookies as ck
 
             cookies = ck.dump_cookies_sync(ws)
-            origins = sorted({
-                f"{c.get('sourceScheme', 'https')}://{str(c.get('domain', '')).lstrip('.')}"
-                for c in cookies if c.get("domain")
-            })
-            origins = [o for o in origins[:30] if o.startswith("http")]
-            if origins:
-                storage = ck.dump_storage_sync(ws, origins)
+            storage = ck.snapshot_storage_sync(ws, cookies)
         except Exception as exc:
-            logger.warning("导出时读取 cookie 失败（将只导出目录）：%s", exc)
+            raise ProfileError("SYNC_CAPTURE_FAILED", "无法完整读取浏览器会话，已停止导出", status=502) from exc
 
     blob, man = bundle.pack(
         udd_path(p["id"]),
@@ -1447,18 +1482,21 @@ def import_profile(blob: bytes, password: str | None = None) -> dict[str, Any]:
         _update(pid, sync_state="dirty")
 
         report: dict[str, Any] = {}
-        if cookies:
-            p2 = get_profile(pid)
+        if cookies or storage:
             start(pid)
-            ws = local_ws(get_profile(pid))
-            if ws:
-                from . import cookies as ck
+            try:
+                ws = local_ws(get_profile(pid))
+                if not ws:
+                    report = {"ok": False, "reason": "浏览器调试连接不可用，未写回会话数据"}
+                else:
+                    from . import cookies as ck
 
-                report = ck.load_cookies_sync(ws, cookies, clear=True)
-                if storage:
-                    report["storage"] = ck.load_storage_sync(ws, storage)
-            del p2
-            stop(pid)
+                    if cookies:
+                        report = ck.load_cookies_sync(ws, cookies, clear=True)
+                    if storage:
+                        report["storage"] = ck.load_storage_sync(ws, storage)
+            finally:
+                stop(pid)
         get_db().audit("profile.import", pid, detail={"name": payload["name"], "cookies": len(cookies), "revision": man.revision})
         logger.info("导入环境 name=%s id=%s cookies=%s", payload["name"], pid, len(cookies))
         return {
@@ -1473,6 +1511,53 @@ def import_profile(blob: bytes, password: str | None = None) -> dict[str, Any]:
 
 
 # ── 健康巡检 ──────────────────────────────────────────────
+def _stop_verified_process(p: dict[str, Any]) -> None:
+    """仅在能从命令行核实本环境的用户目录时才按 PID 停止，防止 PID 复用。"""
+    pid = p.get("pid")
+    if pid and str(udd_path(p["id"]).resolve()).lower() in engines.browser_cmdline(pid).lower():
+        engines.terminate(pid, grace=2)
+
+
+def stop_on_lease_loss(guard: ProfileLease) -> None:
+    """由独立心跳线程调用。不要让旧环境的迟到事件停掉同名的新进程。"""
+    from .. import gateway
+
+    pid = guard.pid
+    if ProfileLease.current(profile_dir(pid)) is not guard or "run" not in guard.holds:
+        return
+    gateway.ROUTER.unregister(pid)
+    # 长同步可能正在等待网络或 CDP，不能一直等业务锁导致窗口越过租约期限。
+    gate = operation(pid)
+    if gate.acquire(blocking=False):
+        gate.release()
+    else:
+        active = get_profile(pid)
+        if ProfileLease.current(profile_dir(pid)) is guard and "run" in guard.holds:
+            _stop_verified_process(active)
+    with gate:
+        if ProfileLease.current(profile_dir(pid)) is not guard or "run" not in guard.holds:
+            return
+        try:
+            stop(pid, force=True)
+            _update(pid, last_error="跨机租约失效，已停止浏览器。请检查同步中心连接后再启动。")
+            get_db().audit("profile.lease_lost", pid)
+        except Exception:
+            logger.exception("跨机租约失效后停止环境失败 id=%s", pid)
+            _stop_verified_process(get_profile(pid))
+
+
+def stop_leased_browsers() -> None:
+    """Core 退出时，已启用跨机互斥的环境需要先停浏览器再交还租约。"""
+    for p in list_profiles():
+        with operation(p["id"]):
+            guard = ProfileLease.current(profile_dir(p["id"]))
+            if guard and guard.hub and "run" in guard.holds:
+                try:
+                    stop(p["id"])
+                except Exception:
+                    logger.exception("退出时停止跨机环境失败 id=%s", p["id"])
+
+
 def rebuild_gateway_routes() -> dict[str, Any]:
     """core 重启后重建网关路由表（浏览器进程是独立于 core 的，可能还活着）。
 
@@ -1486,12 +1571,10 @@ def rebuild_gateway_routes() -> dict[str, Any]:
 
     # 先清理"持有者进程已经死了"的本地租约，否则它会挡住下一次启动 90 秒。
     #
-    # **不要跳过 running**（2026-11-22 实测）：以前这里 `if state == "running": continue`，
-    # 而 running 的环境恰恰是最可能持有租约的 —— 旧 core 被 kill 后，它的租约留着，
-    # 新 core 启动时却因为"状态是 running"而不去清，于是那个环境再也启动不了
-    # （报 PROFILE_BUSY，剩余几十秒倒计时）。
-    # `reap_if_stale` 自己会判断"持有进程还在不在"，交给它判断就够了。
+    # running 环境的死租约也要处理，但必须保留原 Hub owner 以便续租。
     for p in list_profiles():
+        if p["state"] == "running":
+            continue  # 运行中的环境由 _acquire_run 确认旧进程死亡，接管原租约
         try:
             if LocalLease(profile_dir(p["id"])).reap_if_stale():
                 reaped.append(p["name"])
@@ -1501,10 +1584,24 @@ def rebuild_gateway_routes() -> dict[str, Any]:
     for p in list_profiles(state="running"):
         port = p.get("cdp_port") or 0
         if port and engines.probe(port):
+            try:
+                with operation(p["id"]):
+                    _acquire_run(p)
+            except ProfileError as exc:
+                logger.warning("无法恢复环境 %s 的租约：%s", p["name"], exc.code)
+                if isinstance(exc.__cause__, LeaseBusy):
+                    # 同一台机器的另一个 core 正在管理这个窗口，不能替它关掉。
+                    continue
+                _stop_verified_process(p)
+                _update(p["id"], state="crashed", pid=None, cdp_port=None, last_error=exc.message)
+                crashed.append(p["name"])
+                continue
             pool().reserve(port, p["id"])
             gateway.ROUTER.register(p["id"], port, p["name"])
             restored.append(p["name"])
         else:
+            _release_run(p["id"])
+            LocalLease(profile_dir(p["id"])).reap_if_stale()
             _update(p["id"], state="crashed", last_error="core 重启时发现调试端口已不可达")
             crashed.append(p["name"])
     # 最后清一遍孤儿浏览器（数据库重置、手删目录、core 被 kill 都会留下）
@@ -1569,25 +1666,36 @@ def health_tick() -> list[dict[str, Any]]:
             continue
         from .. import gateway
 
-        gateway.ROUTER.unregister(p["id"])
-        pool().release(port)
-        attempts = int(p.get("restart_count") or 0)
-        policy = p.get("restart_policy") or "on-failure"
-        if policy in ("on-failure", "always") and attempts < s.restart_max_attempts:
-            _update(p["id"], state="crashed", last_error="健康检查发现调试端口不可达", restart_count=attempts + 1)
-            events.append({"type": "profile.crashed", "id": p["id"], "name": p["name"]})
+        # 探测期间可能有人刚停止/重启或同步了环境，旧探测结果不能干预新进程。
+        with operation(p["id"]):
+            fresh = get_profile(p["id"])
+            if (fresh["state"] != "running" or fresh.get("cdp_port") != port
+                    or fresh.get("last_start_at") != p.get("last_start_at")):
+                continue
+            gateway.ROUTER.unregister(p["id"])
+            pool().release(port)
+            attempts = int(p.get("restart_count") or 0)
+            policy = p.get("restart_policy") or "on-failure"
+            retry = policy in ("on-failure", "always") and attempts < s.restart_max_attempts
+            _stop_verified_process(p)
+            _update(p["id"], state="crashed", pid=None, cdp_port=None,
+                    last_error="健康检查发现调试端口不可达", restart_count=attempts + int(retry))
+            _release_run(p["id"])
+            events.append({"type": "profile.crashed", "id": p["id"], "name": p["name"],
+                           "restart_skipped": not retry})
+        if retry:
             logger.warning("环境疑似崩溃 name=%s port=%s 第 %s 次尝试重启", p["name"], port, attempts + 1)
             time.sleep(min(s.restart_backoff * (attempts + 1), 30))
             try:
-                stop(p["id"], force=True)
-                start(p["id"])
-                events.append({"type": "profile.restarted", "id": p["id"], "name": p["name"]})
+                with operation(p["id"]):
+                    fresh = get_profile(p["id"])
+                    if fresh["state"] != "crashed" or fresh.get("last_start_at") != p.get("last_start_at"):
+                        continue
+                    start(p["id"])
+                    _update(p["id"], restart_count=attempts + 1)
+                    events.append({"type": "profile.restarted", "id": p["id"], "name": p["name"]})
             except Exception as exc:  # 重启失败不要影响巡检
                 logger.error("自动重启失败 name=%s: %s", p["name"], exc)
-        else:
-            _update(p["id"], state="crashed", last_error="健康检查发现调试端口不可达")
-            events.append({"type": "profile.crashed", "id": p["id"], "name": p["name"], "restart_skipped": True})
-            logger.warning("环境崩溃且不再自动重启 name=%s（策略=%s，已试 %s 次）", p["name"], policy, attempts)
 
     # 2) 空闲回收：没人连、也没人操作过的环境自动停掉
     if s.idle_timeout > 0:
@@ -1633,6 +1741,7 @@ def stats(refresh_size: bool = False) -> dict[str, Any]:
         total += _cached_size(r["id"])
     return {
         "profiles": len(rows),
+        "shell_enabled": bool(s.shell_enabled),
         "by_state": by_state,
         "running": by_state.get("running", 0),
         "max_running": s.max_running,
@@ -1654,16 +1763,18 @@ def stats(refresh_size: bool = False) -> dict[str, Any]:
 
 
 def _engine_summary() -> dict[str, Any]:
+    settings = get_settings()
     try:
-        chrome = engines.find_chrome(get_settings())
+        chrome = engines.find_chrome(settings)
         return {
             "path": str(chrome),
             "version": engines.engine_version(chrome),
-            "fingerprint_supported": engines.supports_fingerprint(chrome),
+            **engines.engine_capabilities(chrome, settings),
             "ok": True,
         }
     except engines.EngineError as exc:
-        return {"path": "", "version": "", "fingerprint_supported": False, "ok": False, "error": exc.message}
+        return {"path": "", "version": "", **engines.engine_capabilities(None, settings),
+                "ok": False, "error": exc.message}
 
 
 def human_size(n: int) -> str:

@@ -15,9 +15,10 @@ Chromium 的 `Cookies` 是 OS 密钥加密的密文（Windows DPAPI / macOS Keyc
 
 2. **绝不在用户正在看的标签页里做"会改变页面"的操作。**
    0.1.0 读写 localStorage 时会把你当前打开的页导航到目标 origin —— 等于把你正在
-   看的页面刷掉。现在页面类操作（导航/截图/执行 JS/localStorage）统一跑在一个
+   看的页面刷掉。现在页面类操作（导航/截图/执行 JS）统一跑在一个
    **专属管理标签页**里：本进程首次需要时 `Target.createTarget` 新建一个，
    之后就复用它。cookie 读写只 attach 不导航，所以允许复用任意页面。
+   localStorage 在独立后台页读写，导航由本地空文档应答，用完关掉。
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import contextlib
 import json
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import websockets
 
@@ -63,6 +65,7 @@ class CDP:
         self._ws: Any = None
         self.session_id: str | None = None
         self.target_id: str | None = None
+        self._offline_storage = False
 
     async def __aenter__(self) -> "CDP":
         try:
@@ -100,11 +103,14 @@ class CDP:
         """
         await self.__aexit__(None, None, None)
 
-    async def _send_nowait(self, method: str, params: dict[str, Any]) -> None:
+    async def _send_nowait(self, method: str, params: dict[str, Any], session: str | None = None) -> None:
         if self._ws is None:
             return
         self._seq += 1
-        await self._ws.send(json.dumps({"id": self._seq, "method": method, "params": params}))
+        msg = {"id": self._seq, "method": method, "params": params}
+        if session:
+            msg["sessionId"] = session
+        await self._ws.send(json.dumps(msg))
 
     async def targets(self) -> list[dict[str, Any]]:
         return (await self.call("Target.getTargets")).get("targetInfos", [])
@@ -179,6 +185,19 @@ class CDP:
                     f"{'，session=' + str(self.session_id)[:8] if self.session_id else '，无 session'}）",
                 ) from None
             data = json.loads(raw)
+            if (self._offline_storage and data.get("method") == "Fetch.requestPaused"
+                    and data.get("sessionId") == self.session_id):
+                # Page.navigate 会等待拦截响应。不能递归 call，否则会抢走外层的响应。
+                await self._send_nowait("Fetch.fulfillRequest", {
+                    "requestId": data["params"]["requestId"], "responseCode": 200,
+                    "responseHeaders": [
+                        {"name": "Content-Type", "value": "text/html"},
+                        {"name": "Cache-Control", "value": "no-store"},
+                        {"name": "Content-Security-Policy", "value": "default-src 'none'"},
+                    ],
+                    "body": base64.b64encode(b"<!doctype html>").decode("ascii"),
+                }, self.session_id)
+                continue
             if data.get("id") != msg_id:
                 self._skipped += 1
                 continue  # 事件（含其他 session 的消息），忽略
@@ -317,9 +336,6 @@ async def clear_cookies(ws_url: str) -> dict[str, Any]:
 
 
 # ── 管理标签页 ────────────────────────────────────────────
-_READ_LS = "JSON.stringify(Object.fromEntries(Object.entries(localStorage)))"
-
-
 async def _goto(cdp: CDP, url: str, wait_seconds: float = 12.0) -> dict[str, Any]:
     """在**管理标签页**里导航并等待加载完成。"""
     await cdp.managed_session()
@@ -338,19 +354,6 @@ async def _goto(cdp: CDP, url: str, wait_seconds: float = 12.0) -> dict[str, Any
     return {"url": cur.get("result", {}).get("value") or url, "frame_id": nav.get("frameId", "")}
 
 
-async def _eval_json(cdp: CDP, expr: str) -> Any:
-    res = await cdp.call("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": True})
-    if res.get("exceptionDetails"):
-        raise CDPError("JS_EXCEPTION", _exception_text(res["exceptionDetails"]))
-    value = res.get("result", {}).get("value")
-    if not value:
-        return {}
-    try:
-        return json.loads(value)
-    except json.JSONDecodeError:
-        return {}
-
-
 def _exception_text(details: dict[str, Any]) -> str:
     parts = [str(details.get("text") or "")]
     exc = details.get("exception") or {}
@@ -361,14 +364,92 @@ def _exception_text(details: dict[str, Any]) -> str:
     return "：".join([p for p in parts if p]) or "页面里执行出错"
 
 
+# ── 站点存储 ──────────────────────────────────────────────
+def _origin(url: str) -> str:
+    """只保留 HTTP(S) 协议、主机和非默认端口，不把标签页路径或参数带进快照。"""
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        if (parsed.scheme not in ("http", "https") or not host or parsed.username is not None
+                or any(c in host for c in "\\% \t\r\n")):
+            return ""
+        host = f"[{host}]" if ":" in host else host.encode("idna").decode("ascii")
+        port = parsed.port
+        default = 443 if parsed.scheme == "https" else 80
+        suffix = f":{port}" if port is not None and port != default else ""
+        return f"{parsed.scheme}://{host}{suffix}"
+    except ValueError:
+        return ""
+
+
+def _storage_origins(pages: list[dict[str, Any]], cookies: list[dict[str, Any]]) -> list[str]:
+    # 父域 cookie 无法还原实际访问的子域。优先保留真实页面（包括没有 cookie 的页面）。
+    origins = [_origin(str(t.get("url") or "")) for t in pages]
+    schemes = {"secure": "https", "nonsecure": "http", "http": "http", "https": "https"}
+    for cookie in cookies:
+        host = str(cookie.get("domain") or "").lstrip(".")
+        if not host or any(c in host for c in "/?#@"):
+            continue
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = cookie.get("sourcePort")
+        suffix = f":{port}" if type(port) is int and 0 < port <= 65535 else ""
+        # CDP 的 sourceScheme 是枚举；旧包可能用协议名，也可能没有这个字段。
+        scheme = schemes.get(str(cookie.get("sourceScheme")).lower())
+        if not scheme:
+            scheme = "http" if port == 80 and not cookie.get("secure") else "https"
+        origins.append(_origin(f"{scheme}://{host}{suffix}"))
+    return list(dict.fromkeys(o for o in origins if o))[:30]
+
+
+@contextlib.asynccontextmanager
+async def _storage_page(cdp: CDP):
+    """DOMStorage 只能访问已加载的源。用空文档建立该源，避免真实请求、重定向和站点脚本。"""
+    page = await cdp.call("Target.createTarget", {"url": "about:blank", "background": True})
+    target = page["targetId"]
+    try:
+        await cdp.attach(target)
+        await cdp.call("Network.setBypassServiceWorker", {"bypass": True})
+        await cdp.call("Network.setCacheDisabled", {"cacheDisabled": True})
+        cdp._offline_storage = True
+        await cdp.call("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+        await cdp.call("DOMStorage.enable")
+        yield
+    finally:
+        with contextlib.suppress(Exception):
+            await cdp.call("Target.closeTarget", {"targetId": target}, timeout=3)
+        cdp._offline_storage = False
+
+
+async def _storage_id(cdp: CDP, url: str) -> dict[str, Any]:
+    origin = _origin(url)
+    if not origin:
+        raise CDPError("ORIGIN_INVALID", "站点地址无效")
+    nav = await cdp.call("Page.navigate", {"url": origin + "/"}, timeout=5)
+    if nav.get("errorText"):
+        raise CDPError("NAVIGATE_FAILED", "无法打开本地站点存储页")
+    # Page.navigate 返回时新文档可能尚未提交。校验加载器和源，避免误读写相邻站点。
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        frame = (await cdp.call("Page.getFrameTree", timeout=3))["frameTree"]["frame"]
+        if frame.get("loaderId") == nav.get("loaderId"):
+            if frame.get("securityOrigin") != origin:
+                raise CDPError("ORIGIN_INVALID", "站点来源发生变化，已停止读写")
+            return {"securityOrigin": origin, "isLocalStorage": True}
+        await asyncio.sleep(0.03)
+    raise CDPError("CDP_TIMEOUT", "等待站点存储页超时")
+
+
 async def _dump_storage(cdp: CDP, origins: list[str]) -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
-    for origin in origins:
-        try:
-            await _goto(cdp, origin)
-            out[origin] = await _eval_json(cdp, _READ_LS)
-        except CDPError as exc:
-            out[origin] = {"__error__": exc.message}
+    async with _storage_page(cdp):
+        for origin in origins:
+            try:
+                sid = await _storage_id(cdp, origin)
+                res = await cdp.call("DOMStorage.getDOMStorageItems", {"storageId": sid})
+                out[origin] = dict(res["entries"])
+            except CDPError:
+                out[origin] = {"__error__": "读取站点存储失败"}
     return out
 
 
@@ -379,19 +460,20 @@ async def dump_storage(ws_url: str, origins: list[str]) -> dict[str, dict[str, s
 
 async def _load_storage(cdp: CDP, mapping: dict[str, dict[str, str]]) -> dict[str, Any]:
     report: dict[str, Any] = {}
-    for origin, kv in mapping.items():
-        try:
-            await _goto(cdp, origin)
-            payload = json.dumps({k: str(v) for k, v in kv.items()}, ensure_ascii=False)
-            expr = (
-                "(() => { const d = %s; let n = 0; "
-                "for (const [k, v] of Object.entries(d)) { localStorage.setItem(k, v); n++; } "
-                "return n; })()" % payload
-            )
-            res = await cdp.call("Runtime.evaluate", {"expression": expr, "returnByValue": True})
-            report[origin] = {"written": res.get("result", {}).get("value", 0)}
-        except CDPError as exc:
-            report[origin] = {"error": exc.message}
+    async with _storage_page(cdp):
+        for origin, kv in mapping.items():
+            if set(kv) == {"__error__"}:
+                report[origin] = {"error": "旧快照中该站点读取失败，已跳过"}
+                continue
+            try:
+                sid = await _storage_id(cdp, origin)
+                for key, value in kv.items():
+                    await cdp.call("DOMStorage.setDOMStorageItem", {
+                        "storageId": sid, "key": key, "value": str(value),
+                    })
+                report[origin] = {"written": len(kv)}
+            except CDPError:
+                report[origin] = {"error": "写入站点存储失败"}
     return report
 
 
@@ -640,6 +722,17 @@ def clear_cookies_sync(ws_url: str) -> dict[str, Any]:
 
 def dump_storage_sync(ws_url: str, origins: list[str]) -> dict[str, dict[str, str]]:
     return run(dump_storage(ws_url, origins))
+
+
+def snapshot_storage_sync(ws_url: str, cookies: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """跨机同步与离线导出共用同一套站点发现和错误检查。"""
+    origins = _storage_origins(run(list_targets(ws_url)), cookies)
+    if not origins:
+        return {}
+    storage = dump_storage_sync(ws_url, origins)
+    if any(o not in storage or set(storage[o]) == {"__error__"} for o in origins):
+        raise CDPError("CDP_COMMAND_FAILED", "部分站点存储读取失败，已停止打包")
+    return {o: kv for o, kv in storage.items() if kv}
 
 
 def load_storage_sync(ws_url: str, mapping: dict[str, dict[str, str]]) -> dict[str, Any]:

@@ -70,12 +70,12 @@ powershell -NoProfile -Command "^
     $h = @{}; if ('%ZW_ADMIN_TOKEN%' -ne '') { $h['Authorization'] = 'Bearer %ZW_ADMIN_TOKEN%' }; ^
     $r = Invoke-RestMethod -Uri 'http://127.0.0.1:8730/api/v1/maintenance/doctor' -Method Post -Headers $h -TimeoutSec 20; ^
     foreach ($c in $r.data.checks) { ^
-      $mark = if ($c.ok) { '[OK]  ' } else { '[!!]  ' }; ^
+      $mark = if ($null -eq $c.ok) { '[--]  ' } elseif ($c.ok) { '[OK]  ' } else { '[!!]  ' }; ^
       $d = if ($c.'详情' -is [string]) { $c.'详情' } else { $c.'详情' | ConvertTo-Json -Compress -Depth 3 }; ^
       Write-Host ('  ' + $mark + $c.'项' + '  ' + $d) ^
     }; ^
     Write-Host ''; ^
-    if ($r.data.all_ok) { Write-Host '  全部通过' } else { Write-Host '  有未通过项，见上' } ^
+    if ($r.data.all_ok) { Write-Host '  已检查项通过，[--] 表示未验证' } else { Write-Host '  有未通过项，见上' } ^
   } catch { Write-Host '  取不到自检结果：' $_.Exception.Message }"
 
 echo.

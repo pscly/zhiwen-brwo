@@ -963,7 +963,7 @@ def build_app() -> FastAPI:
         })
 
     @app.post(f"{API_PREFIX}/shell/exec", tags=["命令行"], dependencies=[Auth, Cidr], summary="本地执行一条命令")
-    def shell_exec(body: ShellExecBody) -> dict[str, Any]:
+    def shell_exec(body: ShellExecBody, request: Request) -> dict[str, Any]:
         """本地执行命令，并返回 rc/stdout/stderr。
 
         与"远程命令行"是两件事：本地执行**不受远程开关影响**（那是给
@@ -972,13 +972,16 @@ def build_app() -> FastAPI:
         """
         from zw_core.services import shell as shellsvc
 
+        local = is_loopback_request(request)
+        if not local and not get_settings().shell_enabled:
+            raise ApiError("SHELL_DISABLED", "此电脑未允许远程执行，请在本机开启", status=403)
         res = shellsvc.execute(body.command, cwd=body.cwd, timeout=body.timeout)
         data = res.to_dict()
-        data["local"] = True
+        data["local"] = local
         return ok(data)
 
     @app.post(f"{API_PREFIX}/shell/enable", tags=["命令行"], dependencies=[Auth], summary="开关远程命令行")
-    def shell_enable(body: ShellToggleBody) -> dict[str, Any]:
+    def shell_enable(body: ShellToggleBody, request: Request) -> dict[str, Any]:
         """运行时切换"是否允许服务器远程执行命令"。
 
         两件事同时做：
@@ -986,7 +989,13 @@ def build_app() -> FastAPI:
         2. 把选择写进客户端配置文件（重启后仍然生效）
         3. 让后台代理立即停/start（开关关掉时根本不去 hub 拉命令）
         """
-        from zw_core.services import shellagent
+        if not is_loopback_request(request):
+            raise ApiError("SHELL_LOCAL_ONLY", "请在这台电脑的客户端或本机控制台切换远程执行", status=403)
+        with _SHELL_TOGGLE_LOCK:
+            return apply_shell_setting(body)
+
+    def apply_shell_setting(body: ShellToggleBody) -> dict[str, Any]:
+        from zw_core.services import shellagent, termhub
 
         s = get_settings()
         s.shell_enabled = bool(body.enabled)
@@ -1002,6 +1011,12 @@ def build_app() -> FastAPI:
             # 源码直接跑 core（没有客户端配置）时不算错误
             persisted = False
 
+        if body.enabled:
+            termhub.start_client(s.hub_url, s.device_id, s.hub_token, shell_enabled=True)
+        else:
+            termhub.stop_client()
+            if _LOCAL_SESSIONS is not None:
+                _LOCAL_SESSIONS.close_all()
         agent = shellagent.get_agent()
         if agent is not None:
             agent.set_enabled(bool(body.enabled))
@@ -1030,6 +1045,7 @@ def build_app() -> FastAPI:
         from zw_core.services import enginesrc
 
         s = get_settings()
+        bin_path = None
         try:
             bin_path = engsvc.find_chrome(s)
             path, err = str(bin_path), ""
@@ -1046,10 +1062,10 @@ def build_app() -> FastAPI:
 
                 hit = extprobe.peek(path)
                 if hit is not None:
-                    loadable = bool(hit.get("loadable"))
+                    value = hit.get("loadable")
+                    loadable = value if isinstance(value, bool) else None
                 else:
-                    probe_pending = True
-                    extprobe.probe_async(path)
+                    probe_pending = extprobe.probe_async(path)
             except Exception:  # noqa: BLE001 —— 探不起责任在环境，不影响状态展示
                 loadable = None
         from zw_core.services import netproxy
@@ -1061,7 +1077,8 @@ def build_app() -> FastAPI:
             "auto_install": bool(s.engine_auto_install),
             "engine_dir": str(s.engine_dir),
             "path": path,
-            "version": engsvc.engine_version(bin_path) if path else "",
+            "version": engsvc.engine_version(bin_path) if bin_path else "",
+            **engsvc.engine_capabilities(bin_path, s),
             "extensions_loadable": loadable,
             "probe_pending": probe_pending,
             "error": err,
@@ -1986,17 +2003,7 @@ def build_app() -> FastAPI:
         checks: list[dict[str, Any]] = []
         eng = mgr._engine_summary()
         checks.append({"项": "浏览器内核", "ok": eng["ok"], "详情": eng})
-        if eng["ok"] and not eng.get("fingerprint_supported"):
-            checks.append(
-                {
-                    "项": "指纹内核",
-                    "ok": False,
-                    "详情": "当前内核不是 fingerprint-chromium，--fingerprint 参数会被忽略，环境之间只剩 cookie 隔离。"
-                    "建议换成 fingerprint-chromium（见 docs/01-快速开始.md）",
-                }
-            )
-        else:
-            checks.append({"项": "指纹内核", "ok": eng.get("fingerprint_supported", False), "详情": "支持 --fingerprint"})
+        checks.append({"项": "指纹内核", "ok": eng["fingerprint_supported"], "详情": eng["fingerprint_note"]})
         checks.append({"项": "数据库", "ok": get_db().integrity_ok(), "详情": {"path": str(s.db_path), "schema": get_db().schema_version()}})
         has_token = bool(s.admin_token)
         checks.append(
@@ -2026,7 +2033,8 @@ def build_app() -> FastAPI:
         st = mgr.stats()
         checks.append({"项": "并发余量", "ok": st["running"] < s.max_running, "详情": f"{st['running']}/{s.max_running}"})
         checks.append({"项": "数据目录可写", "ok": _writable(s.root), "详情": str(s.root)})
-        return ok({"checks": checks, "all_ok": all(c["ok"] for c in checks), "stats": st})
+        # 未验证的能力不参与健康判断，保留各项的三态结果供调用方展示。
+        return ok({"checks": checks, "all_ok": all(c["ok"] is not False for c in checks), "stats": st})
 
     @app.post(f"{API_PREFIX}/maintenance/reap-orphans", tags=["运维"], dependencies=[Auth], summary="清理孤儿浏览器进程")
     def maintenance_reap() -> dict[str, Any]:
@@ -2247,6 +2255,9 @@ def build_app() -> FastAPI:
         try:
             while True:
                 raw = await websocket.receive_text()
+                if not s.shell_enabled:
+                    await websocket.close(code=1008, reason="SHELL_DISABLED")
+                    return
                 try:
                     msg = _json.loads(raw)
                 except (TypeError, ValueError):
@@ -2328,6 +2339,7 @@ def _writable(path: Path) -> bool:
         return False
 
 
+_SHELL_TOGGLE_LOCK = threading.Lock()
 _LOCAL_SESSIONS = None
 
 

@@ -251,8 +251,13 @@ def test_revision_conflict_is_reported(core_env, hub_url):
     hub.put_blob(p["id"], 2, b"occupado", key_fp="deadbeefdeadbeef")
     hub.publish_latest(p["id"], 2)
 
-    second = syncsvc.push(p["id"], password=PW, ensure_running=False)
-    assert second["revision"] == 3, "版本号必须取 本地/远端 的较大者 +1"
+    with pytest.raises(syncsvc.SyncError) as exc:
+        syncsvc.push(p["id"], password=PW)
+    assert exc.value.code == "SYNC_BASE_CHANGED"
+    assert exc.value.status == 409
+    assert hub.latest(p["id"])["revision"] == 2
+    assert len(hub.list_revisions(p["id"])) == 2
+    assert syncsvc.diff(p["id"])["local_revision"] == 1
 
 
 def test_remote_history_and_index(core_env):
@@ -352,3 +357,81 @@ def test_hub_lease_conflict(core_env):
     hub.acquire_lease(pid, "machine-a:1:aaa", kind="sync", ttl=60)
     hub.release_lease(pid, "machine-a:1:aaa")
     assert hub.get_lease(pid) is None
+
+
+def test_push_denies_wrong_password_and_uncertain_baseline(core_env, monkeypatch):
+    from zw_core.services import sync as svc
+
+    pid = _make_profile("push-baseline")["id"]
+    svc.push(pid, password=PW, ensure_running=False)
+    with pytest.raises(svc.SyncError) as mismatch:
+        svc.push(pid, password=PW + "-different", ensure_running=False)
+    assert mismatch.value.code == "KEY_FINGERPRINT_MISMATCH"
+
+    def offline(self, profile_id):
+        raise svc.HubError("HUB_UNREACHABLE", "测试故障")
+
+    monkeypatch.setattr(svc.HubClient, "latest", offline)
+    with pytest.raises(svc.SyncError) as down:
+        svc.push(pid, password=PW, ensure_running=False)
+    assert down.value.code == "HUB_UNREACHABLE"
+    assert svc.mgr.get_profile(pid)["sync_revision"] == 1
+
+
+def test_pull_failed_swap_preserves_local_data(core_env, monkeypatch):
+    from zw_core.services import sync as svc
+
+    pid = _make_profile("pull-rollback")["id"]
+    svc.push(pid, password=PW, ensure_running=False)
+    marker = svc.mgr.udd_path(pid) / "local-only.txt"
+    marker.write_text("keep")
+    original = svc.os_rename
+
+    def locked(src, dst):
+        if dst == marker.parent and not src.name.startswith("udd.bak."):
+            raise PermissionError("临时文件被占用")
+        original(src, dst)
+
+    monkeypatch.setattr(svc, "os_rename", locked)
+    with pytest.raises(PermissionError):
+        svc.pull(pid, password=PW, force=True)
+    assert marker.read_text() == "keep"
+
+
+def test_unpublished_blob_does_not_block_next_push(core_env):
+    from zw_core.services import sync as svc
+
+    pid = _make_profile("orphan")["id"]
+    svc.push(pid, password=PW, ensure_running=False)
+    hub = svc._hub()
+    try:
+        hub.put_blob(pid, 2, b"aborted", key_fp="unused")
+        assert svc.push(pid, password=PW, ensure_running=False)["revision"] == 3
+        assert hub.get_blob(pid, 2)[0] == b"aborted"
+    finally:
+        hub.close()
+
+
+def test_storage_only_pull_rolls_back_when_restore_fails(core_env, monkeypatch):
+    from zw_core.services import sync as svc
+
+    pid = _make_profile("storage-only")["id"]
+    with monkeypatch.context() as m:
+        m.setattr(svc.mgr, "local_ws", lambda p: "ws://synthetic")
+        m.setattr(svc.cookiefor, "dump_cookies_sync", lambda ws: [])
+        m.setattr(svc.cookiefor, "snapshot_storage_sync", lambda ws, cookies: {"https://app.test": {"k": "x"}})
+        svc.push(pid, password=PW)
+    svc.mgr._update(pid, sync_revision=0)
+    marker = svc.mgr.udd_path(pid) / "my-edit"
+    marker.write_text("keep")
+
+    def incomplete(p, cookies, storage):
+        assert not cookies and storage == {"https://app.test": {"k": "x"}}
+        return {"ok": 0, "fail": 0, "storage": {"https://app.test": {"error": "test"}}}
+
+    monkeypatch.setattr(svc, "_apply_cookies", incomplete)
+    with pytest.raises(svc.SyncError) as err:
+        svc.pull(pid, password=PW)
+    assert err.value.code == "SYNC_RESTORE_FAILED"
+    assert marker.read_text() == "keep"
+    assert svc.mgr.get_profile(pid)["sync_revision"] == 0

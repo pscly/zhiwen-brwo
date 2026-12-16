@@ -194,9 +194,8 @@ class Settings:
     #   缺内核时直接报 `ENGINE_NOT_FOUND` 并提示设 ZW_CHROME_BIN。）
 
     # ── 远程命令行 ──────────────────────────────────────
-    # 默认开启：用户要求"默认就能被服务器/网页调命令"，
-    # 但设备侧执行前会再查一次开关（纵深防御），客户端界面可随时关。
-    shell_enabled: bool = field(default_factory=lambda: _env_bool("ZW_SHELL_ENABLED", True))
+    # 客户端远程执行需本机主动允许，独立服务可通过环境变量选择。
+    shell_enabled: bool = field(default_factory=lambda: _env_bool("ZW_SHELL_ENABLED", False))
     shell_timeout: int = field(default_factory=lambda: _env_int("ZW_SHELL_TIMEOUT", 60))
     shell_max_output: int = field(default_factory=lambda: _env_int("ZW_SHELL_MAX_OUTPUT", 65536))
     shell_cwd: str = field(default_factory=lambda: _env("ZW_SHELL_CWD", ""))

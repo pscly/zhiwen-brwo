@@ -127,14 +127,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.reload({ waitUntil: 'networkidle' });
   await page.click('.nav-item[data-view="extensions"]');
   await page.waitForTimeout(1500);
-  // 「远程执行」按钮开关：用户要求"弄成按钮开关，默认打开"
+  // 「远程执行」按钮开关
   console.log('== 远程执行开关 ==');
   {
     const st = await fetch(`${B}/api/v1/shell/status`, { headers: H }).then((r) => r.json());
     check('shell/status 可读', !!(st && st.data), JSON.stringify(st).slice(0, 120));
     // **不能断言"一定是开的"**：check-all 为了跑安全相关用例会显式设
     // `ZW_SHELL_ENABLED=false`，那时关掉才是正确行为。默认值由
-    // `tests/test_remote_exec_default.py` 单独验（配置层默认 True）。
+    // `tests/test_remote_exec_default.py` 单独验（新装默认关闭）。
     // 这里只验"界面与接口状态一致"以及"按钮能真的切换"。
     const before = (st.data || {}).enabled;
     check('shell/status 的 enabled 是布尔', typeof before === 'boolean', String(before));

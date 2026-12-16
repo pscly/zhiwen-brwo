@@ -227,6 +227,7 @@ def test_local_term_ws_roundtrip(tmp_path, monkeypatch):
 
     monkeypatch.setenv("ZW_ROOT", str(tmp_path / "root"))
     monkeypatch.setenv("ZW_ADMIN_TOKEN", "")
+    monkeypatch.setenv("ZW_SHELL_ENABLED", "true")
     monkeypatch.setenv("ZW_DEVICE_ID", "zwd_localtermtest1234567890")
     monkeypatch.setenv("ZW_HOST", "127.0.0.1")
     config.reset_settings()
@@ -270,6 +271,7 @@ def test_local_term_ws_rejects_bad_token_from_remote(tmp_path, monkeypatch):
 
     monkeypatch.setenv("ZW_ROOT", str(tmp_path / "root2"))
     monkeypatch.setenv("ZW_ADMIN_TOKEN", "")
+    monkeypatch.setenv("ZW_SHELL_ENABLED", "true")
     monkeypatch.setenv("ZW_DEVICE_ID", "zwd_localtermtest1234567890")
     monkeypatch.setenv("ZW_HOST", "127.0.0.1")
     config.reset_settings()

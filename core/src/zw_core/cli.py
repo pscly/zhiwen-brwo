@@ -131,6 +131,9 @@ def cmd_engine(args: argparse.Namespace) -> None:
         p = engsvc.find_chrome(s)
         print(f"当前内核：{p}")
         print(f"版本：{engsvc.engine_version(p)}")
+        info = engsvc.engine_capabilities(p, s)
+        print(f"内核来源 {info['engine_source']}，按名称识别为 {info['family_hint'] or '未知'}")
+        print(info["fingerprint_note"])
         from .services import extprobe
 
         r = extprobe.probe(p, timeout=30.0)
@@ -269,13 +272,15 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         _out(data, True)
     else:
         for c in data.get("checks", []):
-            mark = "✅" if c["ok"] else "❌"
+            mark = "—" if c["ok"] is None else "✅" if c["ok"] else "❌"
             detail = c["详情"]
             if isinstance(detail, (dict, list)):
                 detail = json.dumps(detail, ensure_ascii=False)
             print(f"{mark} {c['项']:<10} {detail}")
         print()
-        print("全部通过" if data.get("all_ok") else "有未通过项，见上")
+        unknown = sum(c["ok"] is None for c in data.get("checks", []))
+        print("有未通过项，见上" if not data.get("all_ok") else
+              f"已检查项通过，另有 {unknown} 项未验证" if unknown else "全部通过")
     if not data.get("all_ok"):
         raise SystemExit(1)
 

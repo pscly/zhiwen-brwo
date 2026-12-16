@@ -136,7 +136,7 @@ def main() -> int:
     engine = (data.get("data") or {}).get("engine") or {}
     check("找到浏览器内核", bool(engine.get("ok")), str(engine.get("error", ""))[:200])
     if engine.get("ok") and not engine.get("fingerprint_supported"):
-        skip("指纹内核", "当前是普通 Chromium/Chrome，--fingerprint 会被忽略；环境之间只有 cookie 隔离")
+        skip("指纹内核", engine.get("fingerprint_note") or "当前内核的指纹参数尚未验证")
 
     st, meta = call("GET", "/api/v1/meta")
     m = meta.get("data") or {}

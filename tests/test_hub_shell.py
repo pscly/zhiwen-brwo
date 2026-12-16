@@ -425,6 +425,10 @@ def test_hub_switch_off_rejects_everything_admin_side(hub, monkeypatch):
     assert hub.get(f"/v1/devices/{DEV_A}/shell/sh_000000000000").status_code == 403
     # 设备侧也不干活（否则它会白挂 25 秒）
     assert take(hub).status_code == 403
+    for url in ("/v1/devices/ws", f"/v1/console/term/{DEV_A}"):
+        with hub.websocket_connect(url, headers={"X-ZW-Device": DEV_A}) as ws:
+            closed = ws.receive()
+            assert closed["code"] == 1008 and closed["reason"] == "SHELL_DISABLED"
 
 
 def test_panel_stats_and_manifest_list_shell(hub):

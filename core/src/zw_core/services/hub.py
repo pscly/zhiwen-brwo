@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -31,6 +32,18 @@ class HubError(Exception):
         self.code = code
         self.message = message
         self.status = status
+
+
+def _direct_hub(base_url: str) -> bool:
+    """本机及内网地址直连，避免系统代理干扰租约心跳。公网域名仍遵循系统设置。"""
+    host = (urlsplit(base_url).hostname or "").rstrip(".").lower()
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return addr.is_private or addr.is_loopback or addr.is_link_local
 
 
 class HubClient:
@@ -46,7 +59,7 @@ class HubClient:
         self.base = base_url.rstrip("/")
         self.token = token
         self.sign_secret = sign_secret
-        self._client = httpx.Client(timeout=timeout, follow_redirects=True)
+        self._client = httpx.Client(timeout=timeout, follow_redirects=True, trust_env=not _direct_hub(self.base))
 
     # ── 内部 ──────────────────────────────────────────────
     def _headers(self, method: str, path: str, body: bytes = b"") -> dict[str, str]:
@@ -78,6 +91,8 @@ class HubClient:
         if resp.status_code >= 400:
             try:
                 payload = resp.json()
+                if not isinstance(payload, dict):
+                    payload = {}
             except Exception:
                 payload = {}
             raise HubError(
@@ -125,7 +140,7 @@ class HubClient:
         try:
             return self._json("GET", f"/v1/latest/{profile_id}")
         except HubError as exc:
-            if exc.code in ("NO_LATEST", "HTTP_404"):
+            if exc.code == "NO_LATEST":
                 return None
             raise
 
@@ -168,8 +183,12 @@ class HubClient:
     def delete_blob(self, profile_id: str, revision: int) -> dict[str, Any]:
         return self._json("DELETE", f"/v1/blobs/{profile_id}/{revision}")
 
-    def publish_latest(self, profile_id: str, revision: int, force: bool = False) -> dict[str, Any]:
-        return self._json("PUT", f"/v1/latest/{profile_id}", {"revision": revision, "force": force})
+    def publish_latest(self, profile_id: str, revision: int, force: bool = False,
+                       *, base_revision: int | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"revision": revision, "force": force}
+        if base_revision is not None:
+            body["base_revision"] = base_revision
+        return self._json("PUT", f"/v1/latest/{profile_id}", body)
 
     def acquire_lease(self, profile_id: str, owner: str, kind: str = "sync", ttl: int = 90) -> dict[str, Any]:
         return self._json("POST", f"/v1/leases/{profile_id}", {"owner": owner, "kind": kind, "ttl": ttl})

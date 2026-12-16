@@ -11,7 +11,7 @@
 1. **解析**：从 GitHub Release 找到当前平台对应的 ungoogled-chromium 资产；
 2. **校验**：用 GitHub API 给出的 `digest`（`sha256:...`）核对下载完整性，
    不完整就中止，绝不"先装上再说"；
-3. **安装**：安全解包（防路径穿越）、定位 `chrome`/`chrome.exe`、`--version` 自检，
+3. **安装**：安全解包（防路径穿越）、定位 `chrome`/`chrome.exe`、检查版本信息，
    落到 `<数据目录>/engines/<版本>`，之后 `engines.find_chrome()` 自然就能找到。
 
 ## 为什么不信自己写死的 URL
@@ -405,13 +405,18 @@ def _find_binary(root: Path, name: str) -> Path | None:
 
 
 def _engine_version(bin_path: Path) -> str:
-    """跑一次 `--version` 拿版本号。
+    """Windows 读取 PE 版本资源，其他系统执行 `--version`。
 
     **必须走 `proc.run_hidden`**，不能直接 `subprocess.run` —— Windows 上
     直接起子进程会弹出一个黑色控制台窗口，而这个函数会在客户端启动/装内核时
     被调用，用户会莫名看到窗口闪一下。项目里有一条测试专门守着这条规矩
     （`test_proc_hidden`），第一次实现就是被它挡下来的。
     """
+    if IS_WIN:
+        # Windows 的 chrome.exe 忽略 --version，会弹出浏览器并卡到超时。
+        from .engines import windows_product_version
+
+        return windows_product_version(bin_path)
     from .proc import run_hidden
 
     try:
@@ -424,12 +429,20 @@ def _engine_version(bin_path: Path) -> str:
 
 def install_archive(archive: Path, *, kind: str, binary: str,
                     engine_dir: Path, version_tag: str) -> Path:
-    """解包 → 定位可执行文件 → 落到 `engine_dir/<version_tag>` → 自检。"""
+    """同卷暂存、检查版本，再替换目标。替换失败时还原已有版本。"""
+    if (not version_tag.strip(" .") or any(c in version_tag for c in "/\\:") or
+            version_tag.endswith((" ", "."))):
+        raise EngineSourceError("ENGINE_INSTALL_FAILED", "内核版本目录名无效", status=400)
     _set(state="extracting", message="正在解包 …")
-    tmp = Path(tempfile.mkdtemp(prefix="zw-engine-"))
+    engine_dir.mkdir(parents=True, exist_ok=True)
+    # 放到 engines/ 同级，保证同卷 rename，避免 find_chrome() 扫到解压中的文件。
+    tmp = Path(tempfile.mkdtemp(prefix=".zw-engine-", dir=engine_dir.parent))
+    incoming = tmp / "incoming"
+    backup = tmp / "previous"
+    installed = False
     try:
-        _safe_extract(archive, tmp)
-        found = _find_binary(tmp, binary)
+        _safe_extract(archive, incoming)
+        found = _find_binary(incoming, binary)
         if found is None:
             raise EngineSourceError(
                 "ENGINE_EXTRACT_FAILED",
@@ -437,27 +450,43 @@ def install_archive(archive: Path, *, kind: str, binary: str,
                 status=400)
         src_dir = found.parent
         target = engine_dir / version_tag
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
-        engine_dir.mkdir(parents=True, exist_ok=True)
-        _set(state="verifying", message="正在安装到数据目录 …")
-        shutil.move(str(src_dir), str(target))
-        new_bin = target / binary
+        _set(state="verifying", message="正在检查内核版本 …")
         if not IS_WIN:
-            mode = new_bin.stat().st_mode
-            new_bin.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        ver = _engine_version(new_bin)
+            mode = found.stat().st_mode
+            found.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        ver = _engine_version(found)
         if not ver:
             raise EngineSourceError(
                 "ENGINE_BROKEN",
-                "内核装好了但跑不起来（--version 无输出）。可能缺系统库。",
-                hint="Linux 上常见缺 libnss3 / libatk / libgbm 等；装好依赖后重试",
+                "无法读取内核版本，已中止安装。请检查安装包或安全软件拦截记录。",
+                hint="Windows 请检查 PowerShell 和文件访问权限，Linux 请检查 libnss3 / libatk / libgbm 等依赖",
                 status=500)
+        if target.exists():
+            try:
+                target.rename(backup)
+            except OSError as exc:
+                raise EngineSourceError(
+                    "ENGINE_INSTALL_FAILED", "无法替换现有内核。请先关闭使用它的浏览器，再重试安装。",
+                ) from exc
+        try:
+            src_dir.rename(target)
+            installed = True
+        except OSError as exc:
+            if backup.exists():
+                try:
+                    backup.rename(target)
+                except OSError as restore_error:
+                    raise EngineSourceError(
+                        "ENGINE_INSTALL_FAILED", f"无法还原旧内核，已保留原文件在 {backup}",
+                    ) from restore_error
+            raise EngineSourceError("ENGINE_INSTALL_FAILED", "无法安装新内核，原有内核未更改。") from exc
+        new_bin = target / binary
         _set(state="done", version=ver, path=str(new_bin),
-             message=f"内核就绪：{ver}", finished_at=time.time())
+             message=f"内核已安装 · {ver}", finished_at=time.time())
         return new_bin
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if installed or not backup.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ── 对外主入口 ───────────────────────────────────────────
@@ -481,7 +510,7 @@ def ensure(force: bool = False, s: Settings | None = None) -> dict[str, Any]:
         url_override = (s.engine_url or "").strip()
         sha_override = (s.engine_sha256 or "").strip().lower()
         if url_override:
-            _say(f"使用手动指定的内核地址：{url_override}")
+            _say("使用手动指定的内核地址")
             meta = {"url": url_override, "sha256": sha_override, "size": 0,
                     "kind": "zip" if url_override.lower().endswith(".zip") else "tarxz",
                     "binary": "chrome.exe" if IS_WIN else "chrome",
@@ -521,7 +550,7 @@ def ensure(force: bool = False, s: Settings | None = None) -> dict[str, Any]:
             archive.unlink(missing_ok=True)
         _say("内核安装完成")
         return {"ok": True, "skipped": False, "path": str(bin_path),
-                "version": _engine_version(bin_path)}
+                "version": progress()["version"]}
     except EngineSourceError as exc:
         _set(state="error", error=exc.message, finished_at=time.time(),
              message=exc.message)
@@ -536,13 +565,20 @@ def _existing(engine_dir: Path) -> Path | None:
     """engine_dir 里已有可用内核（优先带 ungoogled 字样的）。"""
     if not engine_dir.is_dir():
         return None
-    names = ["chrome.exe", "chrome"] if IS_WIN else ["chrome"]
+    names = ["chrome.exe", "chrome", "chromium.exe", "chromium"] if IS_WIN else ["chrome"]
     hits: list[Path] = []
     for n in names:
         hits.extend(p for p in engine_dir.rglob(n)
                     if p.is_file() and (IS_WIN or os.access(p, os.X_OK)))
     if not hits:
         return None
+    if IS_WIN:
+        # 旧版会把碰巧放在 engines/ 里的普通 Chrome 判为“已有可用内核”，
+        # 但默认策略启动时又拒绝它，从而永远无法自动安装可用版本。
+        from .engines import _is_ungoogled_family, windows_engine_rank
+
+        hits = [p for p in hits if _is_ungoogled_family(p, engine_dir)]
+        return min(hits, key=lambda p: windows_engine_rank(p, engine_dir), default=None)
     # 只看引擎目录内的相对路径，别拿绝对路径判断 —— 否则用户把引擎放在
     # `D:\ungoogled测试\` 这种目录下，任何内核都会被评为"优先"。
     def _rank(p: Path) -> tuple[int, int]:

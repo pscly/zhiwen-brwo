@@ -9,7 +9,7 @@
  1. 两台就绪 + hub 可达
  2. A 建环境 → 启动 → 写 cookie → 读回
  3. A 推到 hub（版本 1）
- 4. B 拉取（本地没有 → 自动导入 → cookie 真的写进浏览器）
+ 4. A 持有期间 B 拉取应被拒绝，A 停止后 B 自动导入并写回 cookie
  5. B 上的指纹种子、代理、窗口尺寸等设置与 A 一致
  6. 错主密码在落盘前被拦（本地不产生环境）
  7. B 改动后推回（版本 2），A 拉取回来
@@ -150,7 +150,13 @@ def main() -> int:
     check("cookie 一起推上去了", (data.get("data") or {}).get("cookies", 0) >= 1, str(data.get("data"))[:200])
     print(f"   revision={rev1} bytes={(data.get('data') or {}).get('bytes')}")
 
-    print("== 4. B 拉取（本地没有 → 自动导入）==")
+    print("== 4. 同一环境不能跨机并行，A 交还租约后 B 才能拉取 ==")
+    st, data = j("POST", f"{B}/api/v1/sync/{pid}/pull", TB, {"password": PW}, timeout=420)
+    check("A 推送后仍持有运行租约，B 拉取返回 409", st == 409 and data.get("code") == "PROFILE_BUSY")
+    st, _ = j("GET", f"{B}/api/v1/profiles/{pid}", TB)
+    check("B 争抢失败不会留下空环境", st == 404)
+    st, data = j("POST", f"{A}/api/v1/profiles/{pid}/stop", TA)
+    check("A 停止并交还租约", st == 200 and data.get("ok"))
     st, data = j("POST", f"{B}/api/v1/sync/{pid}/pull", TB, {"password": PW}, timeout=420)
     check("拉取成功", st == 200 and data.get("ok"), str(data)[:300])
     d = data.get("data") or {}
@@ -174,20 +180,21 @@ def main() -> int:
     got = [c for c in (data.get("data") or {}).get("cookies", []) if c["name"] == "zw_cross"]
     check("B 浏览器里真的有这条 cookie", bool(got) and got[0]["value"] == "跨机验证值", str(data)[:300])
 
+    st, data = j("POST", f"{A}/api/v1/profiles/{pid}/start", TA, {}, timeout=180)
+    check("B 运行中 A 不能启动同一环境", st == 409 and data.get("code") == "PROFILE_BUSY")
+
     print("== 6. 错主密码必须在落盘前被拦 ==")
     st, data = j("POST", f"{B}/api/v1/sync/{pid}/pull", TB, {"password": "错误口令", "force": True}, timeout=180)
     check("错密码返回 412", st == 412, f"实际 {st}")
     check("错误码正确", data.get("code") == "KEY_FINGERPRINT_MISMATCH", str(data)[:200])
 
-    print("== 7. B 改完推回，A 拉回来 ==")
+    print("== 7. B 改完推回 ==")
     st, data = j("PATCH", f"{B}/api/v1/profiles/{pid}", TB, {"note": "在 B 上改过"})
     check("B 修改环境", st == 200 and data.get("ok"), str(data)[:200])
     st, data = j("POST", f"{B}/api/v1/sync/{pid}/push", TB, {"password": PW, "note": "B 推回"})
     check("B 推送成功", st == 200 and data.get("ok"), str(data)[:300])
     rev2 = (data.get("data") or {}).get("revision")
     check("版本号递增", isinstance(rev2, int) and isinstance(rev1, int) and rev2 > rev1, f"{rev1} → {rev2}")
-    st, data = j("POST", f"{A}/api/v1/sync/{pid}/pull", TA, {"password": PW}, timeout=420)
-    check("A 拉取成功", st == 200 and data.get("ok"), str(data)[:300])
 
     print("== 8. 跨机 CDP：从 A 侧验证 B 的网关地址可连 ==")
     # 说明：这一步不是"A 用 B 的浏览器"，而是验 B 的网关地址对局域网另一台机器是否可用。
@@ -207,6 +214,11 @@ def main() -> int:
         check("B 的网关能被 Playwright 接管", False, "本机没有 node，跳过")
     except subprocess.TimeoutExpired:
         check("B 的网关能被 Playwright 接管", False, "超时")
+
+    st, data = j("POST", f"{B}/api/v1/profiles/{pid}/stop", TB)
+    check("B 停止并交还租约", st == 200 and data.get("ok"))
+    st, data = j("POST", f"{A}/api/v1/sync/{pid}/pull", TA, {"password": PW}, timeout=420)
+    check("A 拉取成功", st == 200 and data.get("ok"), str(data)[:300])
 
     print("== 9. 收拾 ==")
     cleanup()

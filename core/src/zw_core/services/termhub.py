@@ -104,6 +104,7 @@ class TermClient:
         self._thread.start()
 
     def stop(self) -> None:
+        self.shell_enabled = False
         self._stop.set()
         loop, ws = self._loop, self._ws
         if loop is not None and ws is not None:
@@ -267,6 +268,8 @@ class TermClient:
 
     # ── 消息处理 ────────────────────────────────────────
     async def _handle(self, msg: dict[str, Any]) -> None:
+        if not self.shell_enabled or self._stop.is_set():
+            return
         kind = str(msg.get("t") or "")
         if kind == "ping":
             await self._send({"t": "pong"})

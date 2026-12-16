@@ -66,3 +66,33 @@ def test_invalid_id_rejected(store: Store):
     with pytest.raises(HubError) as exc:
         store.put_blob("../evil", 1, b"x", key_fp="fp")
     assert exc.value.code == "INVALID_ID"
+
+
+def test_latest_compares_base_and_keeps_published_blob(store):
+    store.keep = 1
+    store.put_blob("p001", 1, b"first", key_fp="fp")
+    store.set_latest("p001", 1, base_revision=0)
+    store.put_blob("p001", 2, b"second", key_fp="fp")
+    with pytest.raises(HubError) as exc:
+        store.set_latest("p001", 2, base_revision=0)
+    assert exc.value.code == "SYNC_BASE_CHANGED"
+    assert store.get_blob("p001", store.get_latest("p001")["revision"]) == b"first"
+    store.set_latest("p001", 2, base_revision=1)
+    assert store.list_revisions("p001") == [2]
+
+
+def test_concurrent_put_only_one_writer(store):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def write(n):
+        try:
+            store.put_blob("p001", 1, str(n).encode(), key_fp="fp")
+            return n
+        except HubError as exc:
+            assert exc.code == "REVISION_EXISTS"
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        winners = [n for n in pool.map(write, range(16)) if n is not None]
+    assert len(winners) == 1
+    assert store.get_blob("p001", 1) == str(winners[0]).encode()

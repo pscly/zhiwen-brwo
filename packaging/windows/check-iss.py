@@ -675,7 +675,7 @@ def check_tasks(iss: IssScript, rep: Report) -> None:
         rep.fail(cid, "开机自启任务默认不勾", "[Tasks] 里没有 autostart")
         return
     flags = auto.get("flags", "").lower()
-    if "checkedonce" in flags or ("checked" in flags and "unchecked" not in flags):
+    if "unchecked" not in flags.split() or "checkedonce" in flags:
         rep.fail(cid, "开机自启任务默认不勾", f"autostart 的 Flags 是 {flags!r}，会默认勾上")
     else:
         rep.add(cid, "开机自启任务默认不勾", f"Description={auto.get('description', '')!r}")
@@ -818,11 +818,11 @@ def check_uninstall_cleanup(iss: IssScript, rep: Report) -> None:
     dels = iss.entries.get("UninstallDelete", [])
     app_dir = [e for e in dels
                if e.get("name", "").lower() == "{app}"
-               and "filesandordirs" in e.get("type", "").lower()]
+               and "dirifempty" == e.get("type", "").lower()]
     if app_dir:
-        rep.add(cid, "卸载时清安装目录（Type: filesandordirs; Name: {app}）")
+        rep.add(cid, "卸载时只移除空安装目录")
     else:
-        rep.fail(cid, "卸载时清安装目录（Type: filesandordirs; Name: {app}）",
+        rep.fail(cid, "卸载时只移除空安装目录",
                  f"现有条目：{dels}")
     cid = "C27"
     group = [e for e in dels if e.get("name", "").lower() == "{group}"]

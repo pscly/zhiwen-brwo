@@ -185,6 +185,7 @@ async def _lifespan(app: Any):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        await asyncio.to_thread(mgr.stop_leased_browsers)
         logger.info("知纹核心停止（运行 %.0f 秒）", time.time() - started)
 
 

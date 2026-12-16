@@ -31,6 +31,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -78,7 +79,10 @@ def _cache_path() -> Path:
 # 缓存格式版本。改了三态语义之后必须提升它 ——
 # 否则老缓存里那条 `{"loadable": false, "reason": "探测过程出错（PermissionError…）"}`
 # 会被当成"确定不能加载"继续用，用户看到的还是 False（云电脑真机就是这个现象）。
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3
+_probe_lock = threading.Lock()
+_probing: set[str] = set()
+_retry_after: dict[str, float] = {}
 
 
 def _load_cache() -> dict[str, Any]:
@@ -138,10 +142,11 @@ def _start_page_server() -> tuple[HTTPServer, int]:
 def _wait_json(url: str, timeout: float) -> dict[str, Any] | None:
     import urllib.request
 
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(url, timeout=2) as r:  # noqa: S310  固定本机地址
+            with opener.open(url, timeout=2) as r:  # 固定本机地址，不走系统代理
                 return json.loads(r.read().decode("utf-8"))
         except Exception:
             time.sleep(0.3)
@@ -162,17 +167,38 @@ def peek(engine_path: Path | str) -> dict[str, Any] | None:
     return dict(hit) if isinstance(hit, dict) and "loadable" in hit else None
 
 
-def probe_async(engine_path: Path | str, *, timeout: float = 25.0) -> None:
-    """后台跑一次探针把结果写进缓存，立刻返回。"""
-    import threading
+def probe_async(engine_path: Path | str, *, timeout: float = 25.0) -> bool:
+    """只允许一个同版本后台探针。失败后短暂退避，避免每次 GUI 轮询都拉起浏览器。"""
+    key = _cache_key(Path(engine_path).expanduser())
+    with _probe_lock:
+        if key in _probing:
+            return True
+        if time.monotonic() < _retry_after.get(key, 0):
+            return False
+        _probing.add(key)
 
     def _run() -> None:
+        observed = False
         try:
-            probe(engine_path, timeout=timeout, use_cache=True)
+            result = probe(engine_path, timeout=timeout, use_cache=True)
+            observed = isinstance(result.get("loadable"), bool)
         except Exception:  # noqa: BLE001 —— 后台任务失败只影响"下次能否显示"
-            pass
+            logger.debug("扩展后台探测未完成", exc_info=True)
+        finally:
+            with _probe_lock:
+                _probing.discard(key)
+                if observed:
+                    _retry_after.pop(key, None)
+                else:
+                    _retry_after[key] = time.monotonic() + 60
 
-    threading.Thread(target=_run, name="zw-extprobe", daemon=True).start()
+    try:
+        threading.Thread(target=_run, name="zw-extprobe", daemon=True).start()
+    except RuntimeError:
+        with _probe_lock:
+            _probing.discard(key)
+        return False
+    return True
 
 
 def probe(engine_path: Path | str, *, timeout: float = 25.0, use_cache: bool = True) -> dict[str, Any]:
@@ -204,21 +230,21 @@ def probe(engine_path: Path | str, *, timeout: float = 25.0, use_cache: bool = T
         cmd = [
             str(bin_path), "--headless=new", "--no-sandbox", "--disable-gpu",
             f"--user-data-dir={udd}", f"--load-extension={ext_dir}",
-            f"--remote-debugging-port={dbg_port}", "about:blank",
+            "--remote-debugging-address=127.0.0.1", f"--remote-debugging-port={dbg_port}", "about:blank",
         ]
         from .proc import popen_hidden
 
         proc = popen_hidden(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ver = _wait_json(f"http://127.0.0.1:{dbg_port}/json/version", timeout=min(15.0, timeout))
         if not ver:
-            return {"loadable": False,
-                    "reason": "内核没起来（调试端口连不上），无法判断；已按不加载处理",
+            return {"loadable": None,
+                    "reason": "调试端口连不上，无法判断扩展是否可加载",
                     "cached": False, "ms": int((time.time() - started) * 1000)}
 
         targets = _wait_json(f"http://127.0.0.1:{dbg_port}/json/list", timeout=6.0) or []
         pages = [t for t in targets if t.get("type") == "page"] if isinstance(targets, list) else []
         if not pages:
-            return {"loadable": False, "reason": "内核没有页面目标，无法判断；已按不加载处理",
+            return {"loadable": None, "reason": "内核没有页面目标，无法判断扩展是否可加载",
                     "cached": False, "ms": int((time.time() - started) * 1000)}
 
         from .cookies import run as _run
@@ -230,26 +256,24 @@ def probe(engine_path: Path | str, *, timeout: float = 25.0, use_cache: bool = T
                                           max_size=None, open_timeout=8) as ws:
                 await ws.send(json.dumps({"id": 1, "method": "Page.navigate",
                                           "params": {"url": f"http://127.0.0.1:{page_port}/"}}))
-                deadline = time.time() + 10
-                while time.time() < deadline:
+                deadline = time.monotonic() + 10
+                page_loaded = False
+                while time.monotonic() < deadline:
                     await ws.send(json.dumps({"id": 2, "method": "Runtime.evaluate",
                                               "params": {"expression": "document.title",
                                                          "returnByValue": True}}))
-                    raw = await ws.recv()
+                    raw = await asyncio.wait_for(ws.recv(), timeout=3)
                     msg = json.loads(raw)
                     if msg.get("id") == 2:
                         title = (msg.get("result") or {}).get("result", {}).get("value")
                         if title == PROBE_TITLE:
                             return PROBE_TITLE
-                        if title and title != "probe":
-                            return str(title)
-                    await _sleep(0.4)
+                        if title == "probe":
+                            page_loaded = True
+                    await asyncio.sleep(0.4)
+                if not page_loaded:
+                    raise TimeoutError("没有读到本机探测页")
                 return ""
-
-        async def _sleep(sec: float) -> None:
-            import asyncio
-
-            await asyncio.sleep(sec)
 
         title = _run(_check()) or ""
         loadable = title == PROBE_TITLE

@@ -18,6 +18,7 @@
 #   ZW_HUB_URL / ZW_HUB_TOKEN / ZW_PANEL_USER / ZW_PANEL_PASSWORD
 # 没有就自动跳过同步相关项（并在表里注明"未配置"，不是"通过"）。
 set -uo pipefail
+export LC_ALL=C PYTHONUTF8=1
 
 # ── 单实例锁 ────────────────────────────────────────────────
 # 两个 check-all.sh 同时跑会**互相杀掉对方的 core**：两边都用 8829 端口，
@@ -31,7 +32,7 @@ LOCK_FILE="${CHECK_ALL_LOCK:-/tmp/zw-checkall.lock}"
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$LOCK_FILE"
   if ! flock -n 9; then
-    echo "另一个 check-all.sh 正在跑（锁：$LOCK_FILE）。"
+    echo "另一个 check-all.sh 正在跑（锁：${LOCK_FILE}）。"
     echo "等它跑完再执行；确实要并行请给不同的 CHECK_ALL_LOCK 与 CHECK_PORT。"
     exit 3
   fi
@@ -77,7 +78,7 @@ cleanup(){
   fi
   # 失败时**保留**临时目录（里面有 core 日志、各脚本输出），否则没法查
   if [ "${KEEP_ON_FAIL:-0}" = "1" ] || [ "${FAILED:-0}" = "1" ]; then
-    echo "（日志保留在 $TMP）"
+    echo "（日志保留在 ${TMP}）"
   else
     rm -rf "$TMP"
   fi
@@ -92,7 +93,7 @@ echo "════════ 1/9 单元测试 ════════"
 #   · `test_localcore_falls_back_when_port_busy` 会撞上正在跑的 ZW_PORT
 #   · 端口池和门禁 core 用同一段区间
 # 所以这里用一个干净环境跑 pytest（`env -u` 逐个摘掉）。
-if out=$(env -u ZW_ROOT -u ZW_HOST -u ZW_PORT -u ZW_ADMIN_TOKEN \
+if out=$(env -u ZW_ENGINE_POLICY -u ZW_ENGINE_AUTO_INSTALL -u ZW_ROOT -u ZW_HOST -u ZW_PORT -u ZW_ADMIN_TOKEN \
              -u ZW_SHELL_ENABLED -u ZW_CHROME_BIN -u ZW_SYNC_PASSWORD \
              -u ZW_DEVICE_ID -u ZW_PORT_POOL_START -u ZW_PORT_POOL_END \
              -u ZW_PORT_POOL_START_TABS -u ZW_PORT_POOL_END_TABS \
@@ -142,7 +143,7 @@ if [ -n "$_busy" ]; then
 fi
 if [ -n "${ZW_HUB_URL:-}" ]; then
   export ZW_HUB_URL ZW_HUB_TOKEN="${ZW_HUB_TOKEN:-}"
-  echo "  已配 hub：$ZW_HUB_URL（会真跑同步那几项）"
+  echo "  已配 hub：${ZW_HUB_URL}（会真跑同步那几项）"
 else
   echo "  未配 ZW_HUB_URL → 同步相关项会跳过（表里会注明）"
 fi
@@ -151,10 +152,10 @@ fi
 # （2026-11-20 审查实测：第一轮 ui-check 红、第二轮 gateway-check 也红，
 #  日志里是 `[Errno 98] address already in use`）。
 # 先把占着这个端口的旧 core 清掉（只清本程序的），再起新的。
-_old=$(ss -lptnH "sport = :$PORT" 2>/dev/null | grep -oP 'pid=\K[0-9]+' | head -1)
+_old=$(ss -lptnH "sport = :$PORT" 2>/dev/null | sed -nE 's/.*pid=([0-9]+).*/\1/p' | head -1)
 if [ -n "${_old:-}" ]; then
   if ps -p "$_old" -o args= 2>/dev/null | grep -q 'zw_core'; then
-    echo "  端口 $PORT 被上一轮残留的 core（pid $_old）占着，先清掉"
+    echo "  端口 $PORT 被上一轮残留的 core（pid ${_old}）占着，先清掉"
     kill -9 "$_old" 2>/dev/null || true
     sleep 1
   fi
@@ -247,11 +248,11 @@ if command -v node >/dev/null; then
     pass "gateway-check" "$(echo "$out"|grep -E '通过 [0-9]+ 项'|tail -1)"
   else
     first_fail=$(echo "$out"|tail -1|head -c 160)
-    echo "  （第一次未过：$first_fail —— 2 秒后重试一次）"
+    echo "  （第一次未过：${first_fail} —— 2 秒后重试一次）"
     sleep 2
     if out=$(ZW_CORE="http://$LAN:$PORT" ZW_ADMIN_TOKEN="$TOKEN" \
               node scripts/gateway-check.cjs 2>&1); then
-      pass "gateway-check" "$(echo "$out"|grep -E '通过 [0-9]+ 项'|tail -1)（重试后）"
+      pass "gateway-check" "$(echo "$out"|grep -E '通过 [0-9]+ 项'|tail -1) (重试后)"
     else
       fail "gateway-check" "$(echo "$out"|tail -1|head -c 160)"
     fi
@@ -273,7 +274,7 @@ fi
 
 echo "════════ 7/9 客户端控制台（web）════════"
 if command -v node >/dev/null; then
-  if out=$(ZW_CORE="http://$LAN:$PORT" ZW_ADMIN_TOKEN="$TOKEN" \
+  if out=$(ZW_CORE="http://127.0.0.1:$PORT" ZW_ADMIN_TOKEN="$TOKEN" \
             node scripts/ui-check.cjs 2>&1); then
     pass "ui-check" "$(echo "$out"|grep -E '通过 [0-9]+ 项'|tail -1)"
   else

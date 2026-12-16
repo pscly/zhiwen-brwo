@@ -145,7 +145,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 ; 桌面快捷方式：默认勾上（checkedonce = 用户第一次取消勾选后，下次重装记住这个选择）
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 ; 开机自启：默认**不勾**。勾了写 HKCU\...\Run；不勾则安装后清掉上次写的值（见 [Code] 段）。
-Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 ; 主程序。源路径相对本脚本目录：packaging\windows\ + ..\..\dist\zhiwen-client.exe
@@ -174,7 +174,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram}"; Flags: now
 ;
 ; 这一条只在静默安装时生效（`skipifnotsilent`），保证装完立刻有进程在跑。
 ; 用 `nowait` 不阻塞安装器退出；不弹任何窗口。
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent runhidden
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent runhidden; Check: ShouldLaunch
 
 ; **再加一层保险：延时 20 秒后再拉一次**（2026-11-22 实测教训）。
 ;
@@ -184,7 +184,7 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent runhidden
 ; 这一条起一个**分离的 cmd**：它先等 20 秒（此时安装器早已退出、扫描也结束），
 ; 再 `start` 客户端。cmd 是独立进程，安装器退出/崩溃都不影响它。
 ; 用它兜底之后，"静默升级把机器搞下线"这个失败模式就不成立了。
-Filename: "{sys}\cmd.exe"; Parameters: "/c timeout /t 20 /nobreak >nul & start """" ""{app}\{#MyAppExeName}"""""; Flags: nowait skipifnotsilent runhidden
+Filename: "{sys}\cmd.exe"; Parameters: "/c timeout /t 20 /nobreak >nul & start """" ""{app}\{#MyAppExeName}"""""; Flags: nowait skipifnotsilent runhidden; Check: ShouldLaunch
 
 [Registry]
 ; 开机自启：勾了 autostart 才写，卸载时 uninsdeletevalue 把这个值删掉。
@@ -213,8 +213,8 @@ Type: files; Name: "{autodesktop}\知纹客户端.lnk"
 Type: files; Name: "{commondesktop}\知纹客户端.lnk"
 
 [UninstallDelete]
-; 安装目录整体删（含运行期掉进来的日志、临时文件）
-Type: filesandordirs; Name: "{app}"
+; 只移除空目录，用户自行存放的文件不属于安装器。
+Type: dirifempty; Name: "{app}"
 ; 开始菜单文件夹（卸载程序自己会删它建的快捷方式，这里兜底）
 Type: dirifempty; Name: "{group}"
 ; 桌面快捷方式兜底（万一用户自己复制过同名的）
@@ -289,6 +289,11 @@ WindowsVersionNotSupported=这个安装程序只支持 Windows 10 / 11。
 OnlyOnTheseArchitectures=这个安装程序只能装在以下处理器架构的 Windows 上：%n%n%1
 
 [Code]
+function ShouldLaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:NOLAUNCH|0}') <> '1';
+end;
+
 // 这一小段只做一件事：[Registry] 只能表达"勾了才写"，没法表达"没勾就删"。
 // 重装时如果用户把「开机自动启动」取消勾选了，得把上次留下的 Run 键清掉，
 // 否则"取消勾选"对已经装过的机器等于没生效。
@@ -356,20 +361,6 @@ begin
     else
       Log('开机自启：注册表里本来就没有这个值，无需清理');
 
-    // 远程执行通道：装完就默认允许（用户 2026-11-19 明确要求）。
-    //
-    // 为什么不直接改 client.json：那是用户的配置文件，里面有服务器地址和
-    // 对接码，安装器拼 JSON 很容易把人家配好的东西弄坏。改成写一个**很小的
-    // 标记文件**，客户端下次启动读到就合并进配置、然后把标记删掉 ——
-    // 幂等、不碰其它字段，重复安装也只生效一次。
-    //
-    // 路径必须和客户端算出来的配置目录一致（client.config_dir）：
-    //   %LOCALAPPDATA%\zhiwen-client
-    if SaveStringToFile(
-         ExpandConstant('{localappdata}\zhiwen-client\.install_defaults.json'),
-         '{"shell_enabled": true}', False) then
-      Log('远程执行：已写入安装默认值（首次启动生效，默认开启）')
-    else
-      Log('远程执行：写入安装默认值失败（不影响安装，可在界面里手动开启）');
+    // 远程执行由本机用户主动开启，安装器不得写入授权。
   end;
 end;

@@ -32,6 +32,8 @@ POST /v1/devices/shell/{id}/result    → 回传 rc/stdout/stderr
 
 from __future__ import annotations
 
+from .hub import _direct_hub
+
 import logging
 import socket
 import sys
@@ -197,7 +199,7 @@ class ShellAgent:
         import httpx
 
         url = f"{self.hub_url}/v1/devices/shell/next"
-        with httpx.Client(timeout=self.wait + 15) as c:
+        with httpx.Client(timeout=self.wait + 15, trust_env=not _direct_hub(self.hub_url)) as c:
             r = c.get(url, params={"wait": self.wait}, headers=self._headers())
         if r.status_code == 403:
             code = ""
@@ -218,7 +220,7 @@ class ShellAgent:
 
         url = f"{self.hub_url}/v1/devices/shell/{job_id}/result"
         try:
-            with httpx.Client(timeout=20) as c:
+            with httpx.Client(timeout=20, trust_env=not _direct_hub(self.hub_url)) as c:
                 r = c.post(url, json=payload, headers=self._headers())
             if r.status_code >= 400:
                 self.last_error = f"回传失败 {r.status_code}: {r.text[:160]}"
@@ -254,7 +256,7 @@ def ensure_registered(hub_url: str, device_id: str, token: str = "", app_version
             "hostname": socket.gethostname(),
             "platform": sys.platform,
         }
-        with httpx.Client(timeout=12) as c:
+        with httpx.Client(timeout=12, trust_env=not _direct_hub(hub_url)) as c:
             r = c.post(f"{hub_url.rstrip('/')}/v1/devices/enroll", json=payload, headers=headers)
         body = r.json() if r.content else {}
         if r.status_code == 200 and body.get("ok"):
@@ -415,7 +417,7 @@ class HeartbeatThread:
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         try:
-            with httpx.Client(timeout=15) as c:
+            with httpx.Client(timeout=15, trust_env=not _direct_hub(self.hub_url)) as c:
                 r = c.post(f"{self.hub_url}/v1/devices/heartbeat",
                            json=self._payload(), headers=headers)
             if r.status_code == 200:

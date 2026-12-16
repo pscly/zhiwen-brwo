@@ -586,8 +586,9 @@ def test_delivery_notes_track_current_version():
     text = latest.read_text(encoding="utf-8")
     assert core_ver in latest.name, f"最新交付说明是 {latest.name}，但当前版本是 {core_ver}"
     assert core_ver in text
-    assert "773 项" in text, "测试总数没更新"
-    assert "771 passed" in text, "passed 数没更新"
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    total = re.search(r"tests/\s+(\d+) 项单元测试", agents).group(1)
+    assert f"共计 {total} 项" in text, "测试总数与项目手册不一致"
     # 顺带确认 12 条需求表还在
     assert "十二条需求" in text
     # 版本号形如 0.8.19 的写法不该出现在别处（防止文件名与内容不一致）

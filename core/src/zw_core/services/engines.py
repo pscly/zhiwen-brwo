@@ -100,6 +100,16 @@ class LaunchResult:
 
 
 # ── 找引擎 ────────────────────────────────────────────────
+def windows_engine_rank(path: Path, engine_dir: Path) -> tuple[int, tuple[int, ...], int, str]:
+    """自动安装的同系列内核按版本号降序，不能按路径长度选中旧版。"""
+    relative = path.relative_to(engine_dir)
+    name = str(relative).lower()
+    family = 0 if "ungoogled" in name else 1 if "fingerprint" in name else 2
+    match = re.fullmatch(r"ungoogled-v?(\d+\.\d+\.\d+\.\d+(?:[-.]\d+)*)", path.parent.name.lower())
+    version = tuple(-int(n) for n in re.split(r"[-.]", match.group(1))) if match else (0,)
+    return family, version, len(name), name
+
+
 def find_chrome(s: Settings) -> Path:
     """按优先级找浏览器可执行文件。
 
@@ -115,7 +125,7 @@ def find_chrome(s: Settings) -> Path:
     """
     if s.chrome_bin:
         p = Path(s.chrome_bin).expanduser()
-        if p.exists():
+        if p.is_file():
             return p
         raise EngineError("ENGINE_NOT_FOUND", f"ZW_CHROME_BIN 指向的文件不存在：{p}")
 
@@ -136,7 +146,10 @@ def find_chrome(s: Settings) -> Path:
             if "fingerprint" in t:
                 return (1, len(t))
             return (2, len(t))
-        hits.sort(key=_rank)
+        if IS_WIN:
+            hits.sort(key=lambda h: windows_engine_rank(h, Path(s.engine_dir)))
+        else:
+            hits.sort(key=_rank)
     if hits:
         if not want_ungoogled:
             return hits[0]
@@ -239,6 +252,9 @@ def prepare_engine_async(s: Settings | None = None) -> dict[str, Any]:
         return {"started": False, "reason": "policy 不是 ungoogled"}
     if not bool(getattr(s, "engine_auto_install", False)):
         return {"started": False, "reason": "ZW_ENGINE_AUTO_INSTALL 关闭"}
+    if s.chrome_bin:
+        # 指定文件的优先级永远最高。另装一个内核也不会被选中。
+        return {"started": False, "reason": "已显式指定 ZW_CHROME_BIN"}
     from . import enginesrc
 
     if enginesrc._existing(Path(s.engine_dir)) is not None:
@@ -353,6 +369,26 @@ def extensions_loadable(bin_path: Path) -> tuple[bool | None, str]:
     return False, str(r.get("reason") or "无法确认这个内核会不会加载扩展")
 
 
+def windows_product_version(bin_path: Path) -> str:
+    """读取 Windows 文件版本资源。安装验收必须读实际文件，不能从目录名猜。"""
+    from . import proc
+
+    try:
+        # 路径作为数据单独传递，兼容带空格、单引号、方括号的用户名。
+        out = proc.run_hidden(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             "(Get-Item -LiteralPath $env:ZW_VERSION_FILE -ErrorAction Stop).VersionInfo.ProductVersion"],
+            env={**os.environ, "ZW_VERSION_FILE": str(bin_path.absolute())},
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8,
+        )
+        version = (out.stdout or "").strip()
+        if not getattr(out, "returncode", 0) and re.fullmatch(r"(?:Chromium )?\d+(?:\.\d+){2,3}", version):
+            return version
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
 def engine_version(bin_path: Path) -> str:
     """取浏览器版本。
 
@@ -374,20 +410,7 @@ def engine_version(bin_path: Path) -> str:
         return from_layout
 
     if sys.platform == "win32":
-        # PowerShell 读 PE 的 ProductVersion，秒级返回，不会把浏览器拉起来
-        # 走 run_hidden：Windows 上 powershell 是控制台程序，裸调会闪黑框
-        try:
-            out = run_hidden(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                 f"(Get-Item -LiteralPath '{bin_path}').VersionInfo.ProductVersion"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8,
-            )
-            ver = (out.stdout or "").strip().splitlines()
-            if ver and re.match(r"^[\d.]+$", ver[0].strip()):
-                return ver[0].strip()
-        except Exception:
-            pass
-        return "unknown"
+        return windows_product_version(bin_path) or "unknown"
 
     try:
         out = run_hidden(
@@ -401,14 +424,27 @@ def engine_version(bin_path: Path) -> str:
         return "unknown"
 
 
-def supports_fingerprint(bin_path: Path) -> bool:
-    """是否支持 `--fingerprint`（fingerprint-chromium）。
-
-    判据是文件名/路径里带 fingerprint，或者同级目录存在相关资源。
-    不做二进制串扫描：那要读 500MB 文件，启动时做一次太贵。
-    """
-    text = str(bin_path).lower()
-    return "fingerprint" in text
+def engine_capabilities(bin_path: Path | None, s: Settings) -> dict[str, Any]:
+    """名称只作为发行版线索。扩展探针、单次页面体检都不能证明种子生效。"""
+    family = ""
+    if bin_path is not None:
+        # 限定到文件名及其直接目录，用户目录里恰好含有 fingerprint 不能作为证据。
+        for part in (bin_path.stem.lower(), bin_path.parent.name.lower()):
+            if re.match(r"^fingerprint[-_]chromium(?:$|[-_.])", part):
+                family = "fingerprint-chromium"
+                break
+            if re.match(r"^ungoogled(?:$|[-_.])", part):
+                family = "ungoogled-chromium"
+                break
+    return {
+        "engine_source": _source_of(bin_path, s) if bin_path is not None else "",
+        "family_hint": family,
+        "fingerprint_supported": None,
+        "fingerprint_note": (
+            "未找到可用内核，无法验证指纹参数。" if bin_path is None else
+            "指纹参数未验证。扩展检测仅检查测试扩展能否运行，无法确认指纹种子是否生效。"
+        ),
+    }
 
 
 # ── 端口池 ────────────────────────────────────────────────
@@ -982,13 +1018,21 @@ def browser_cmdline(pid: int) -> str:
         return ""
     if IS_WIN:
         try:
-            ps = f"(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine"
+            ps = f"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine"
             out = run_hidden(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
             )
             return (out.stdout or "").strip()
         except Exception:
+            return ""
+    if sys.platform == "darwin":
+        # 本机回归环境没有 /proc，用系统进程表核实端口归属。
+        try:
+            out = run_hidden(["ps", "-ww", "-p", str(pid), "-o", "command="],
+                             capture_output=True, text=True, timeout=5)
+            return (out.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError):
             return ""
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
@@ -1001,27 +1045,12 @@ def is_our_browser(pid: int, profiles_root: Path) -> bool:
     """这个 pid 是不是我们管理的浏览器（命令行里带我们 profiles 目录下的 user-data-dir）。"""
     if pid <= 0:
         return False
-    if IS_WIN:
-        try:
-            ps = f"(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine"
-            out = run_hidden(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
-            )
-            cmd = (out.stdout or "").strip()
-        except Exception:
-            return False
-    else:
-        try:
-            raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-            cmd = raw.replace(b"\x00", b" ").decode("utf-8", "replace")
-        except (OSError, PermissionError):
-            return False
+    cmd = browser_cmdline(pid)
     udd = _extract_udd(cmd)
     if not udd:
         return False
     try:
-        return str(Path(udd).resolve()).startswith(str(Path(profiles_root).resolve()))
+        return Path(udd).resolve().is_relative_to(Path(profiles_root).resolve())
     except OSError:
         return False
 
@@ -1050,7 +1079,7 @@ def wait_ready(
             )
         ready = False
         try:
-            r = httpx.get(f"{http_url}/json/version", timeout=2.0)
+            r = httpx.get(f"{http_url}/json/version", timeout=2.0, trust_env=False)
             ready = r.status_code == 200 and bool(r.json().get("webSocketDebuggerUrl"))
             ws = r.json().get("webSocketDebuggerUrl", "") if ready else ""
         except Exception as exc:  # 连接拒绝是常态，继续等
@@ -1092,7 +1121,7 @@ def wait_ready(
 def close_via_cdp(port: int, timeout: float = 4.0) -> bool:
     """优先用 CDP 的 Browser.close 优雅关闭；失败再走信号。"""
     try:
-        r = httpx.get(f"http://127.0.0.1:{port}/json/version", timeout=2.0)
+        r = httpx.get(f"http://127.0.0.1:{port}/json/version", timeout=2.0, trust_env=False)
         ws = r.json().get("webSocketDebuggerUrl")
         if not ws:
             return False
@@ -1158,7 +1187,7 @@ def pid_alive(pid: int) -> bool:
 # ── 健康与磁盘 ────────────────────────────────────────────
 def probe(port: int) -> bool:
     try:
-        return httpx.get(f"http://127.0.0.1:{port}/json/version", timeout=2.0).status_code == 200
+        return httpx.get(f"http://127.0.0.1:{port}/json/version", timeout=2.0, trust_env=False).status_code == 200
     except Exception:
         return False
 

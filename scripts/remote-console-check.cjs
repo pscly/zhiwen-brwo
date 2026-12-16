@@ -14,7 +14,7 @@
  *   ZW_CORE_IP=192.168.3.6 ZW_CORE=http://127.0.0.1:8894 \
  *   ZW_DEVICE_ID=zwd_xxx node scripts/remote-console-check.cjs
  */
-const { chromium } = require('/root/.nvm/versions/node/v24.22.1/lib/node_modules/playwright-core');
+const { chromium } = require('playwright-core');
 
 const LAN_IP = process.env.ZW_CORE_IP || '';
 const LOOPBACK = (process.env.ZW_CORE || 'http://127.0.0.1:8730').replace(/\/$/, '');

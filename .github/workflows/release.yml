@@ -4,12 +4,7 @@ name: 发布安装包
 #   1. 推 tag（v0.3.0）→ 自动构建并发布 Release
 #   2. 手动 Actions 页面点「Run workflow」→ 只构建，产物在 Artifacts 里下载（不发布）
 #
-# 用户最终看到的是 Releases 页面上的四个文件：
-#   zhiwen-client-Windows-x64-setup.exe  （Windows 安装版：开始菜单 + 可选开机自启 + 可卸载）
-#   zhiwen-client-Windows-x64.exe        （Windows 免安装版：拷到哪都能跑）
-#   zhiwen-client-Linux-x86_64           （Linux，chmod +x 后直接跑）
-#   zhiwen-client-macOS.zip              （macOS，解压后右键打开）
-#
+# 当前只发布 Windows x64 安装版和便携版。
 # Windows 安装包用 Inno Setup 6 编译（packaging/windows/zhiwen-client.iss）。
 # 文件名全部纯 ASCII：含中文的 artifact 名在 upload/download/Release 链上会被截断
 # （实测被截成 "-Windows.exe"），这个坑踩过一次就够了。
@@ -31,29 +26,13 @@ env:
 
 jobs:
   build:
-    name: 构建 ${{ matrix.label }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            label: Windows
-            # 纯 ASCII：含中文的 artifact 名在多步传递中会被截断成 "-Windows.exe"
-            artifact: zhiwen-client-Windows-x64.exe
-          # 固定在 22.04：PyInstaller 打出的 Linux 产物会把 glibc 相关库
-          # （含 libtcl/tk）一起带上，**构建机的 glibc 版本就是最低要求**。
-          # 用 ubuntu-latest（已到 26）打出来的包要求 GLIBC_2.42，
-          # 在 Debian/Ubuntu 22/24 上直接跑不起来（实测踩到：
-          # libtcl8.6.so: version GLIBC_2.42 not found）。
-          # 22.04 的 glibc 是 2.35，覆盖面最广。
-          - os: ubuntu-22.04
-            label: Linux-x86_64
-            artifact: zhiwen-client-Linux-x86_64
-          - os: macos-latest
-            label: macOS
-            artifact: zhiwen-client-macOS.zip
-
+    name: 构建并验收 Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      NO_PROXY: 127.0.0.1,localhost
     steps:
       - uses: actions/checkout@v4
 
@@ -96,65 +75,20 @@ jobs:
         shell: bash
         run: python -m PyInstaller packaging/zhiwen-client.spec --noconfirm
 
-      - name: 冒烟测试（产物能跑起来，不是坏文件）
-        shell: bash
+      - name: 便携版自检并核对版本
+        shell: pwsh
         run: |
-          # 打包最常见的坑是"能构建、一跑就 ModuleNotFound"（比如 datas 里的
-          # 控制台页面没打进去、uvicorn 的后端模块没被静态分析到）。
-          # --selftest 把客户端真正用到的依赖逐项走一遍，且不需要图形界面。
-          #
-          # 跨平台注意：macOS **没有** timeout 命令（那是 GNU coreutils），
-          # 所以不能用 `timeout 120 ...`，否则 127 command not found。
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            BIN="dist/zhiwen-client.exe"
-            REPORT="$LOCALAPPDATA/zhiwen-client/selftest.txt"
-          else
-            BIN="dist/zhiwen-client"
-            REPORT="$HOME/.config/zhiwen-client/selftest.txt"
-          fi
-          ls -la "$BIN"
-          chmod +x "$BIN" 2>/dev/null || true
-
-          # 后台跑 + 自己数秒，充当可移植的 timeout
-          rm -f "$REPORT"
-          "$BIN" --selftest > selftest.log 2>&1 &
-          PID=$!
-          for i in $(seq 1 60); do
-            if ! kill -0 "$PID" 2>/dev/null; then break; fi
-            sleep 2
-          done
-          if kill -0 "$PID" 2>/dev/null; then
-            echo "selftest 超时（GUI 消息框可能阻塞），杀掉后改看报告文件"
-            kill -9 "$PID" 2>/dev/null || true
-            cat "$REPORT" 2>/dev/null || true
-            grep -q "全部" "$REPORT"
-          else
-            # **`wait` 失败时必须先接住退出码**（2026-11-22 实测）：
-            # 这一步的 shell 带 `-e`，`wait` 返回非 0（比如段错误 139）会**直接
-            # 中断脚本**，下面 `cat selftest.log` 根本没机会跑 —— 于是 CI 里
-            # 只能看到一个光秃秃的 exit code 139，完全不知道崩在哪一项。
-            # 用 `|| CODE=$?` 接住，才能把日志打出来。
-            CODE=0
-            wait "$PID" || CODE=$?
-            cat selftest.log 2>/dev/null || true
-            if [ "$CODE" != "0" ]; then
-              echo "selftest 退出码 $CODE"
-              cat "$REPORT" 2>/dev/null || true
-              exit "$CODE"
-            fi
-          fi
-          # 读取成品自检报告，防止文件名正确但包内还是旧版本。
-          tr -d '\r' < "$REPORT" | grep -Fx "  OK    zw_core 导入: $ZW_RELEASE_VERSION" || {
-            echo "::error::打包成品的版本与 $ZW_RELEASE_VERSION 不一致或自检报告缺失"
-            exit 1
+          $env:ZW_CLIENT_HOME = Join-Path $env:RUNNER_TEMP 'portable-selftest'
+          $env:ZW_ROOT = Join-Path $env:RUNNER_TEMP 'portable-data'
+          $p = Start-Process .\dist\zhiwen-client.exe -ArgumentList '--selftest' -PassThru
+          if (!$p.WaitForExit(120000)) { $p.Kill(); throw "便携版自检超时" }
+          $report = Get-Content "$env:ZW_CLIENT_HOME\selftest.txt" -Encoding utf8
+          $report
+          if ($p.ExitCode -ne 0 -or $report -notcontains "  OK    zw_core 导入: $env:ZW_RELEASE_VERSION") {
+            throw "便携版自检或版本校验失败"
           }
 
-      # ── Windows 安装包（Inno Setup 6）────────────────────────────────────
-      # 下面三步只在 Windows 上跑；Linux/macOS 不需要安装引导程序。
-      # 顺序：先准备好工具 → 静态检查 .iss → 编译。检查放在编译前，
-      # 是为了让"脚本写错"在 30 秒内失败，而不是等到编译输出的几百行里找。
       - name: 准备 Inno Setup（runner 通常已预装）
-        if: runner.os == 'Windows'
         shell: bash
         run: |
           # windows-latest 镜像一般自带 Inno Setup 6，路径固定在
@@ -180,10 +114,9 @@ jobs:
           echo "ISCC=$ISCC" >> "$GITHUB_ENV"
           echo "INNO_DIR=$(dirname "$ISCC")" >> "$GITHUB_ENV"
           echo "用 $ISCC"
-          ls -la "$(dirname "$ISCC")" | head -20
+          ls -la "$(dirname "$ISCC")" | sed -n '1,20p'
 
       - name: 静态检查安装脚本（不需要 Windows 语义，几秒出结果）
-        if: runner.os == 'Windows'
         shell: bash
         run: |
           VER="$ZW_RELEASE_VERSION"
@@ -196,7 +129,6 @@ jobs:
           fi
 
       - name: 编译 Windows 安装包
-        if: runner.os == 'Windows'
         shell: bash
         run: |
           VER="$ZW_RELEASE_VERSION"
@@ -222,168 +154,55 @@ jobs:
           ls -la dist/ | grep -i setup || true
           ls -la packaging/windows/ | grep -i setup || true
 
-      - name: 产物重命名
+      - name: 实际安装、覆盖安装、运行自检与卸载
+        env:
+          ZW_SMOKE_RUNNER: ${{ runner.environment }}
+        run: python packaging/windows/smoke-install.py
+
+      - name: 整理产物和校验和
         shell: bash
         run: |
-          # 注意：所有 cd 都用绝对路径，别靠当前位置。
-          # 之前 macOS 分支在 `cd dist` 之后才 mkdir out，于是 out/ 建到了 dist/ 里，
-          # 最后 ls out/ 报 "No such file or directory" —— zip 都成功了却判失败。
-          OUT="${{ github.workspace }}/out"
-          mkdir -p "$OUT"
-          cd "${{ github.workspace }}"
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            cp "dist/zhiwen-client.exe" "$OUT/${{ matrix.artifact }}"
-            # 安装包：ISCC 的 OutputDir 是相对脚本目录的 ..\..\dist，
-            # 但为防解释差异，两处都找一遍再拷贝。
-            SETUP="zhiwen-client-Windows-x64-setup.exe"
-            for cand in "dist/$SETUP" "packaging/windows/$SETUP"; do
-              if [ -f "$cand" ]; then cp "$cand" "$OUT/$SETUP"; break; fi
-            done
-            if [ ! -f "$OUT/$SETUP" ]; then
-              echo "没找到安装包产物 $SETUP（Inno Setup 那一步没成功？）" >&2
-              exit 1
-            fi
-          elif [ "${{ runner.os }}" = "macOS" ]; then
-            cd "${{ github.workspace }}/dist"
-            ls -la
-            if [ -d "ZhiwenClient.app" ]; then
-              TARGET="ZhiwenClient.app"
-            elif [ -f "zhiwen-client" ]; then
-              TARGET="zhiwen-client"
-            else
-              echo "dist 里找不到可打包的产物" >&2
-              exit 1
-            fi
-            echo "打包 $TARGET"
-            zip -ry "$OUT/${{ matrix.artifact }}" "$TARGET"
-          else
-            cp "dist/zhiwen-client" "$OUT/${{ matrix.artifact }}"
-            chmod +x "$OUT/${{ matrix.artifact }}"
-          fi
-          ls -la "$OUT"
+          mkdir out
+          cp dist/zhiwen-client.exe out/zhiwen-client-Windows-x64.exe
+          cp dist/zhiwen-client-Windows-x64-setup.exe out/
+          cd out
+          sha256sum *.exe > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
 
-      - name: 上传构建产物
+      - name: 保存已验收的 Windows 产物
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: out/${{ matrix.artifact }}
-          if-no-files-found: error
-
-      - name: 上传 Windows 安装包
-        # 单独一个 artifact：名字必须是纯 ASCII，且与上面那个分开，
-        # 免得"安装版"和"免安装版"在下游 merge-multiple 时互相覆盖。
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: zhiwen-client-Windows-x64-setup.exe
-          path: out/zhiwen-client-Windows-x64-setup.exe
+          name: zhiwen-windows-x64
+          path: out/*
           if-no-files-found: error
 
   release:
     name: 发布到 Releases
     needs: build
-    # `always()` + 下面显式检查：**不再让某一个平台的 runner 故障堵死全部发版**。
-    #
-    # 起因（真实发生过）：GitHub 的 macOS arm64 runner 经常抢不到
-    # （`The job was not acquired by Runner of type hosted`），一晚上被取消 4 次。
-    # 而发布 job 原来 `needs: build`，任一平台被取消 → 整个发布跳过，
-    # **Windows 和 Linux 明明构建成功了也发不出去**。
-    #
-    # 现在：必需平台（Windows / Linux）缺一个就**明确失败**；
-    # macOS 允许缺失，但会在发布说明和日志里用醒目的一行写清楚缺了它。
-    # 换句话说：宁可少一个平台并大声说明，也不要因为你抢不到 macOS 机器
-    # 就把用户真正要用的 Windows/Linux 一起扣着。
-    if: always() && startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: 下载全部构建产物
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
+          name: zhiwen-windows-x64
           path: artifacts
-          merge-multiple: true
-
-      - name: 检查必需平台是否齐全
+      - name: 发布前重新核对文件
+        working-directory: artifacts
         run: |
-          set -e
-          echo "拿到的产物："
-          ls -la artifacts || true
-          MISSING=""
-          for f in zhiwen-client-Windows-x64.exe zhiwen-client-Windows-x64-setup.exe \
-                   zhiwen-client-Linux-x86_64; do
-            [ -f "artifacts/$f" ] || MISSING="$MISSING $f"
-          done
-          if [ -n "$MISSING" ]; then
-            echo "::error::必需平台产物缺失：$MISSING —— 这次不发版（避免发出残缺的正式版）"
-            exit 1
-          fi
-          if [ ! -f "artifacts/zhiwen-client-macOS.zip" ]; then
-            echo "::warning::macOS 产物缺失（runner 抢不到？）。本次发布只含 Windows/Linux，"\
-                 "发布说明里会写明。"
-            echo "MACOS_MISSING=1" >> "$GITHUB_ENV"
-          fi
-
-      - name: 生成校验和
-        run: |
-          cd artifacts
-          ls -la
-          sha256sum * > SHA256SUMS.txt 2>/dev/null || shasum -a 256 * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: 写发布说明
-        run: |
-          cat > NOTES.md <<'EOF'
-          ## 下载哪个
-
-          | 系统 | 文件 | 怎么用 |
-          |---|---|---|
-          | **Windows 10/11（推荐）** | `zhiwen-client-Windows-x64-setup.exe` | 双击安装。装完有开始菜单项，可选开机自启，以后从「设置 → 应用」就能卸载 |
-          | Windows 10/11（免安装） | `zhiwen-client-Windows-x64.exe` | 拷到哪都能跑，双击即用，不弹黑框。不想装东西就选这个 |
-          | Linux x86_64 | `zhiwen-client-Linux-x86_64` | `chmod +x` 后直接运行 |
-          | macOS | `zhiwen-client-macOS.zip` | 解压后右键「打开」（未签名） |
-
-          Windows 两个文件功能完全一样，只是"装"和"免装"的区别：
-          安装版会写进开始菜单、可勾「开机自动启动」（随时能在 Windows
-          「设置 → 应用 → 启动」里关掉），卸载时清理干净；免安装版删掉文件即卸载。
-
-          首次运行可能被 SmartScreen 提示（未签名）→「更多信息」→「仍要运行」。
-
-          ## 第一次用
-
-          1. 打开后只填一个**服务器地址**（例如 `192.168.3.5:8700`）
-          2. 点「连接并开始」
-          3. 会自动打开本机控制台 `http://127.0.0.1:8730`
-
-          服务器端不需要对接码（除非部署时设了 `ZW_HUB_TOKEN`，那就要填对接码）。
-
-          机器码在首次启动时自动生成，存在本机配置里（卸载不会删它，重装还是同一台机器）。
-          服务器端管理面板可以按机器码踢掉某台电脑。
-
-          ## 服务器端
-
-          管理面板：`http://<你的服务器>:8700/panel`（默认 `admin` / `1234`，**务必**在 `.env` 里改掉：`ZW_PANEL_USER` / `ZW_PANEL_PASSWORD`）
-
-          详见仓库里的 `docs/11-客户端与服务器端.md`。
-          EOF
-          # 缺 macOS 时在说明最前面加一行醒目提示（不能悄悄少发一个平台）
-          if [ -n "${MACOS_MISSING:-}" ]; then
-            {
-              echo "> ⚠️ **本次发布不含 macOS 包**：构建 Mac 版的那台机器（GitHub 托管 runner）当时抢不到；"
-              echo "> Windows 与 Linux 均已正常构建并通过自检。需要 macOS 版请稍后重跑那个 job，或自行从源码构建。"
-              echo
-              cat NOTES.md
-            } > NOTES.tmp
-            mv NOTES.tmp NOTES.md
-          fi
-          head -20 NOTES.md
-
-      - name: 创建 Release
-        uses: softprops/action-gh-release@v2
+          test -s zhiwen-client-Windows-x64.exe
+          test -s zhiwen-client-Windows-x64-setup.exe
+          sha256sum -c SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
         with:
           name: 知纹 ${{ github.ref_name }}
-          body_path: NOTES.md
+          fail_on_unmatched_files: true
           files: |
             artifacts/*
-          draft: false
-          prerelease: false
+          body: |
+            仅 Windows 10/11 x64。推荐下载 `zhiwen-client-Windows-x64-setup.exe`，免安装请选择 `zhiwen-client-Windows-x64.exe`。两个文件均附 SHA256 校验和，未做代码签名。
+
+            升级前请先保存工作、停止浏览器环境并从托盘退出旧客户端。安装后填写自己的 Hub 地址，首次接入需管理员按部署设置审批。新装默认关闭远程执行，升级保留之前的设置。
+
+            跨机使用时请将 Hub 与所有客户端同步升级。启用同步的环境启动前必须能连到 Hub。发现远端版本变化时，请先导出本地改动，再拉取并核对。
+
+            查看本版本仓库中的 CHANGELOG.md 和 docs/交付验收清单.md 了解更新及验收步骤。
