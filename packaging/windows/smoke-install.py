@@ -159,11 +159,37 @@ def main():
         subprocess.run([str(path), *flags, "/CURRENTUSER", "/NOLAUNCH=1", f"/DIR={app}"],
                        check=True, timeout=120, env=env)
 
+    # 覆盖安装可以分配另一个 uninsNNN 文件名。以 Windows「已安装的应用」中的入口为准。
+    uninstall_key = (r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+                     r"\{8A4F2C31-7D5E-4B62-9E08-1B5A6F3D2C74}_is1")
+
+    def registered_uninstaller():
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, uninstall_key, 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            target = winreg.QueryValueEx(key, "UninstallString")[0]
+            installed_version = winreg.QueryValueEx(key, "DisplayVersion")[0]
+        uninstaller = Path(target.strip().strip('"'))
+        assert installed_version == version, f"卸载项版本不匹配 {installed_version}"
+        assert uninstaller.resolve().parent == app.resolve(), "卸载项不指向本轮测试目录"
+        assert re.fullmatch(r"unins[0-9]+\.exe", uninstaller.name, re.I), "卸载入口文件名异常"
+        assert uninstaller.is_file() and uninstaller.with_suffix(".dat").is_file(), (
+            "卸载项缺失", uninstaller.name, [path.name for path in app.glob("unins*")])
+        return uninstaller
+
     def uninstall():
-        subprocess.run([str(app / "unins000.exe"), *flags], check=True, timeout=120)
-        assert not binary.exists()
+        target = registered_uninstaller()
+        print(f"从 Windows 登记项卸载 {target.name}", flush=True)
+        subprocess.run([str(target), *flags], check=True, timeout=120)
+        wait_until(lambda: not binary.exists() and not target.exists(), "卸载后程序仍存在")
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, uninstall_key, 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY):
+                raise AssertionError("卸载后仍保留已安装的应用登记项")
+        except FileNotFoundError:
+            pass
 
     def check_install(upgrade, autostart):
+        print(f"应用卸载项已登记 {registered_uninstaller().name}", flush=True)
         assert binary.is_file() and digest(binary) == digest(portable), "实际落盘的程序与发行文件不一致"
         assert not (home / ".install_defaults.json").exists(), "安装器写入了远程执行授权"
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, registry) as key:
