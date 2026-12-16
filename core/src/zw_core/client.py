@@ -1400,14 +1400,21 @@ def main() -> int:
     _CLI_SUBCOMMANDS = {
         "serve", "mcp", "doctor", "stats", "manifest", "meta", "events", "shell",
         "shell-status", "audit", "trim", "cleanup", "reap", "profile", "cookie",
-        "sync", "proxy", "page", "extension",
+        "sync", "proxy", "page", "extension", "engine", "diagnose",
     }
     if len(sys.argv) > 1 and sys.argv[1] in _CLI_SUBCOMMANDS:
         from zw_core.cli import main as cli_main
 
         # `cli.main()` 自己读 `sys.argv`，所以**不能**传参进去；
         # 这里只想在它返回后统一成退出码。
-        cli_main()
+        # Windows GUI 成品没有 stdout，保留内核和离线诊断的结果，便于排障。
+        cmd = sys.argv[1]
+        if cmd in {"engine", "diagnose"} and sys.stdout is None:
+            with (config_dir() / f"{cmd}.txt").open("w", encoding="utf-8") as out:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    cli_main()
+        else:
+            cli_main()
         return 0
 
     # 无图形环境时不要抛 TclError 了事：直接告诉用户该用哪个子命令。

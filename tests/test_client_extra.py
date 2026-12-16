@@ -507,7 +507,7 @@ def test_mcp_reports_missing_args_readably():
     assert not raw, f"这些工具少参数时报裸异常：{raw}"
 
 
-def test_client_entrypoint_forwards_cli_subcommands(monkeypatch, capsys):
+def test_client_entrypoint_forwards_cli_subcommands(monkeypatch, capsys, tmp_path):
     """单文件产物的入口是 `client.py`，它必须把 CLI 子命令转交给 `cli.py`。
 
     真踩过：PyInstaller 的入口是 `client.py`（GUI），不是 `cli.py`。
@@ -525,6 +525,7 @@ def test_client_entrypoint_forwards_cli_subcommands(monkeypatch, capsys):
 
     def fake_cli_main():
         called["cli"] += 1
+        print("命令执行结束")
 
     monkeypatch.setattr("zw_core.cli.main", fake_cli_main, raising=False)
     monkeypatch.setattr("zw_core.console.setup_console", lambda: None)
@@ -534,6 +535,14 @@ def test_client_entrypoint_forwards_cli_subcommands(monkeypatch, capsys):
     rc = clientmod.main()
     assert called["cli"] == 1, "serve 没有被转交给 cli.main()"
     assert rc == 0
+    monkeypatch.setenv("ZW_CLIENT_HOME", str(tmp_path))
+    for cmd in ("engine", "diagnose"):
+        with monkeypatch.context() as m:
+            m.setattr(clientmod.sys, "argv", ["zhiwen-client", cmd])
+            m.setattr(clientmod.sys, "stdout", None)
+            assert clientmod.main() == 0
+        assert (tmp_path / f"{cmd}.txt").read_text(encoding="utf-8").strip() == "命令执行结束"
+    assert called["cli"] == 3
 
 
 def test_client_entrypoint_explains_missing_display(monkeypatch, capsys):

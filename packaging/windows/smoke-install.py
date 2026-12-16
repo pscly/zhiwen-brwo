@@ -55,6 +55,11 @@ def main():
             assert all(current.get(k) == v for k, v in choice.items()), "用户配置被覆盖"
         else:
             assert not current.get("shell_enabled"), "首次安装不应启用远程执行"
+            for cmd, expected in (("diagnose", "离线诊断"), ("engine", "引擎目录")):
+                out = home / f"{cmd}.txt"
+                out.unlink(missing_ok=True)
+                subprocess.run([str(binary), cmd], check=True, timeout=90, env=env)
+                assert expected in out.read_text(encoding="utf-8"), f"{cmd} 未写出报告"
         print(f"{stage}及已安装程序自检通过 {version}")
     marker = app / "user-file.txt"
     marker.write_text("keep")

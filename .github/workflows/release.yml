@@ -13,6 +13,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      check_engine:
+        description: 在临时目录下载并检验默认 Windows 内核
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -160,6 +165,27 @@ jobs:
         env:
           ZW_SMOKE_RUNNER: ${{ runner.environment }}
         run: python packaging/windows/smoke-install.py
+
+      - name: 用成品下载默认内核并实测扩展加载
+        if: inputs.check_engine
+        shell: pwsh
+        env:
+          ZW_DOWNLOAD_PROXY_AUTODETECT: "false"
+        run: |
+          $env:ZW_ROOT = Join-Path $env:RUNNER_TEMP 'engine-data'
+          $env:ZW_CLIENT_HOME = Join-Path $env:RUNNER_TEMP 'engine-client'
+          $report = Join-Path $env:ZW_CLIENT_HOME 'engine.txt'
+          foreach ($action in @('install', 'status')) {
+            if (Test-Path $report) { Remove-Item -LiteralPath $report }
+            $p = Start-Process .\dist\zhiwen-client.exe -ArgumentList 'engine',$action -PassThru
+            if (!$p.WaitForExit(240000)) { $p.Kill(); throw "engine $action 超时" }
+            $text = Get-Content $report -Raw -Encoding utf8
+            $text
+            if ($p.ExitCode -ne 0) { throw "engine $action 失败" }
+          }
+          if ($text -notmatch '能加载命令行扩展：True' -or $text -notmatch '当前内核：.*ungoogled-') {
+            throw "未能确认本次安装的内核可启动并加载扩展"
+          }
 
       - name: 整理产物和校验和
         shell: bash
