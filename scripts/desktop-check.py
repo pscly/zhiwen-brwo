@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import socket
 import tempfile
@@ -91,7 +92,14 @@ def main():
                 yield "旧地址", lambda: shown("取消连接") and len(started) == 2
                 click("取消连接")
                 click("连接并开始")
-                yield "等待对接码", lambda: shown("需要对接码")
+                # Windows 上状态文本会比 pack 布局先更新，等输入框真正可编辑。
+                def token_ready():
+                    return shown("需要对接码") and any(
+                        isinstance(w, ttk.Entry) and w is not entry and w.winfo_height() > 10
+                        and not w.instate(["disabled"]) for w in visible()
+                    )
+
+                yield "显示对接码输入框", token_ready
                 check(len(enrollments) == 0, "未填对接码前不提交机器码")
                 token = next(w for w in visible() if isinstance(w, ttk.Entry) and w != entry)
                 root.geometry("760x585")
@@ -154,11 +162,15 @@ def main():
             def tick():
                 nonlocal pending
                 clocks.append(time.monotonic())
+                # 先完成 Tk 的待处理布局，再核对新页的控件及尺寸。
+                root.update_idletasks()
                 if pending is None or pending[1]():
                     name, predicate = next(generator)
                     pending = name, predicate, time.monotonic() + (95 if name == "独立自检" else 28)
                 elif time.monotonic() > pending[2]:
-                    raise RuntimeError("界面等待超时：" + pending[0])
+                    sizes = [(type(w).__name__, w.winfo_ismapped(), w.winfo_geometry())
+                             for w in walk(root) if isinstance(w, (ttk.Entry, gp.ProfilePanel))]
+                    raise RuntimeError(f"界面等待超时 {pending[0]}，窗口 {root.winfo_geometry()}，布局 {sizes}")
                 root.after(75, tick)
 
             root.report_callback_exception = handle_error
@@ -177,6 +189,8 @@ def main():
                 rc = gui.run_gui()
             finally:
                 release.set()
+                # 独立脚本在解释器退出前清理临时目录，Windows 不允许清理打开的日志。
+                logging.shutdown()
         if errors:
             raise errors[0]
         check(rc == 0 and len(clocks) > 4, "工作台完整退出")

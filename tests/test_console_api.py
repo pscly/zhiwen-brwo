@@ -51,7 +51,11 @@ def test_overview_requires_auth(hub):
     assert hub.get("/v1/console/overview").status_code == 401
 
 
-def test_overview_lists_machines_and_browsers(hub):
+def test_overview_lists_machines_and_browsers(hub, monkeypatch):
+    import zw_hub.devices as device_module
+
+    monkeypatch.setenv("ZW_DEVICE_AUTO_APPROVE", "false")
+    reset_settings()
     login(hub)
     _enroll(hub, "zwd_aaaa1111222233334444")
     hub.post("/v1/devices/heartbeat", headers={"X-ZW-Device": "zwd_aaaa1111222233334444"},
@@ -65,6 +69,14 @@ def test_overview_lists_machines_and_browsers(hub):
     d = hub.get("/v1/console/overview", params={"probe": False}).json()["data"]
     assert d["totals"]["machines"] == 1
     assert d["totals"]["browsers"] == 2
+    assert d["totals"]["online"] == d["totals"]["running"] == 0
+    assert hub.post("/v1/console/machines/zwd_aaaa1111222233334444/approve").is_success
+    data = hub.get("/v1/console/overview", params={"probe": False}).json()["data"]
+    assert data["totals"]["online"] == data["totals"]["running"] == 1
+    monkeypatch.setattr(device_module, "ONLINE_WINDOW", 0)
+    stale = hub.get("/v1/console/overview", params={"probe": False}).json()["data"]
+    assert stale["totals"]["online"] == stale["totals"]["running"] == 0
+    assert stale["totals"]["browsers"] == 2
     m = d["machines"][0]
     assert m["hostname"] == "PC-A"
     assert m["core_base"] == "http://192.168.3.6:8730"

@@ -892,7 +892,9 @@ def console_overview(request: Request, probe: bool = True) -> dict[str, Any]:
                 "proxy": it.get("proxy") or {"set": False},
             })
         total_browsers += len(browsers)
-        total_running += int(d.get("running") or 0)
+        # 离线机器仍保留最后一份环境清单，实时运行数只统计已授权且在线的设备。
+        if d.get("online"):
+            total_running += int(d.get("running") or 0)
         machine_rows.append({
             "device_id": d.get("device_id", ""),
             "label": d.get("label", ""),
@@ -945,7 +947,7 @@ def console_overview(request: Request, probe: bool = True) -> dict[str, Any]:
         },
         "totals": {
             "machines": st.get("total", 0),
-            "online": st.get("online", 0),
+            "online": sum(1 for m in machine_rows if m["online"]),
             "revoked": st.get("revoked", 0),
             "pending": st.get("pending", 0),
             "rejected": st.get("rejected", 0),
