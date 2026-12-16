@@ -25,6 +25,36 @@ def desktop(tmp_path, monkeypatch):
     config.reset_settings()
 
 
+def test_database_published_only_after_ready_and_matches_directory(desktop, monkeypatch):
+    import threading
+
+    initial = db.Database.init_schema
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocked(database):
+        started.set()
+        assert release.wait(5)
+        initial(database)
+
+    monkeypatch.setattr(db.Database, "init_schema", blocked)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(db.get_db)
+        try:
+            assert started.wait(5)
+            second = pool.submit(db.get_db)
+            assert db._db is None
+        finally:
+            release.set()
+        current = first.result()
+        assert current is second.result()
+        assert current.get_setting("schema_version") == str(db.SCHEMA_VERSION)
+
+    monkeypatch.setenv("ZW_ROOT", str(desktop / "separate"))
+    config.reset_settings()
+    assert db.get_db().path == config.get_settings().db_path != current.path
+
+
 def test_selftest_does_not_touch_live_database_identity_or_port(desktop, monkeypatch):
     import subprocess
     from zw_core.services import manager, proc

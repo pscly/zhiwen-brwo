@@ -14,7 +14,7 @@ core/    zw-core：每台电脑一个。管环境、开浏览器、给局域网�
 hub/     zw-hub：一台就够（已部署在 192.168.3.5:8700）。存加密快照 + 跨机租约
 docs/    全中文文档
 scripts/ 部署与自检脚本
-tests/   879 项单元测试（含真起 hub 的同步集成测试）
+tests/   880 项单元测试（含真起 hub 的同步集成测试）
 ```
 
 **它不实现指纹**。指纹由内核提供：`fingerprint-chromium`（`--fingerprint=<种子>`）。
@@ -128,11 +128,11 @@ Windows x64 成品只在 GitHub 上打包。发布前运行安装、升级、自
 想逐项跑（排错时用）：
 
 ```bash
-.venv/bin/python -m pytest tests -q            # 共 879 项，平台相关跳过以实际报告为准
+.venv/bin/python -m pytest tests -q            # 共 880 项，平台相关跳过以实际报告为准
 .venv/bin/python scripts/e2e-check.py          # 73 通过 / 0 失败 / 3 跳过（配主密码+hub+令牌+批准设备）
 .venv/bin/python scripts/e2e-cross-machine.py  # 37 通过 / 0 失败（两套独立 Core 与临时 Hub，本机模拟）
 node scripts/gateway-check.cjs                 # 23 通过 / 0 失败（网关接管）
-node scripts/ui-check.cjs                      # 73 通过 / 0 失败（客户端控制台，含扩展包、内核卡片、库代理显示、远程执行开关）
+node scripts/ui-check.cjs                      # 80 通过 / 0 失败（客户端控制台，含扩展包、内核卡片、库代理显示、远程执行开关）
 ZW_CORE_IP=<本机LAN> ZW_CORE=http://127.0.0.1:8730 ZW_DEVICE_ID=zwd_xxx \
   node scripts/remote-console-check.cjs        # 12 通过 / 0 失败（远程凭机器码进控制台）
 node scripts/console-ui-check.cjs              # 105 通过 / 0 失败（hub 主控台，mock 后端）

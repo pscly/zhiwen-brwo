@@ -383,6 +383,8 @@ def test_meta_auth_required_is_per_request_not_per_config():
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+        db.reset_db()
+        config.reset_settings()
         shutil.rmtree(tmp, ignore_errors=True)
 
 

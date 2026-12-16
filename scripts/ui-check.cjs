@@ -201,7 +201,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   homePage.on('pageerror', e => errors.push('工作台检查 ' + e.message));
   await homePage.addInitScript(tok => localStorage.setItem('zw_token', tok), T);
   const mockProfiles = [
-    {id:'desk0001',name:'示例环境 A',state:'stopped',sync_enabled:true,created_at:123,group_name:''},
+    {id:'desk0001',name:'示例环境 A',proxy_id:97,state:'stopped',sync_enabled:true,created_at:123,group_name:''},
     {id:'desk0002',name:'示例环境 B',state:'stopped',sync_enabled:true,created_at:456,group_name:'常用'},
   ];
   const serverIndex = Array.from({length:184},(_,i) => ({
@@ -210,6 +210,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const reply = (route,data) => route.fulfill({json:{ok:true,data}});
   let blank = true, down = false, querySafe = false, importSafe = false, pulls = 0, kept = false;
   const samplePw = '验收测试 +%&';
+  let hasPacks=false;
+  await homePage.route('**/api/v1/packs',route => reply(route,{packs:hasPacks?[{id:'sample-pack',name:'验收扩展',is_default:true,extension_count:1}]:[]}));
+  await homePage.route('**/api/v1/proxies',route => reply(route,{proxies:[{id:42,label:'库条目',scheme:'http',host:'127.0.0.1',port:8844}]}));
   await homePage.route('**/api/v1/profiles',route => reply(route,{profiles:blank ? [] : mockProfiles}));
   await homePage.route('**/api/v1/stats',route => reply(route,{
     profiles:blank ? 0 : 2,running:0,by_state:blank ? {} : {stopped:2},max_running:20,disk_bytes:1200000,
@@ -245,6 +248,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await home.locator('[data-act="new-profile"]').click();
   await homePage.locator('#drawer.open').waitFor();
   check('首页新建可打开真实表单', await homePage.locator('#drawer.open input').count() > 0);
+  await homePage.fill('#f-name','保留这份草稿');
+  await homePage.locator('[data-act="reload-packs"]').waitFor();
+  check('空列表有可用的扩展页入口',await homePage.locator('#f-pack-list a[href="#/extensions"][target="_blank"]').count()===1);
+  hasPacks=true;
+  await homePage.click('[data-act="reload-packs"]');
+  await homePage.locator('#f-pack-list input:checked').waitFor();
+  check('刷新扩展包保留草稿并预选默认包',await homePage.inputValue('#f-name')==='保留这份草稿' && await homePage.locator('#f-pack-list input:checked').count()===1);
   await homePage.keyboard.press('Escape');
   blank=false;
   await homePage.click('#btn-refresh');
@@ -285,7 +295,50 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const content = await homePage.locator('#drawer-body').innerText();
   check('环境详情按原文显示标签和时区', content.includes('<b>工作</b>') && content.includes('<span>时区</span>'));
   check('扩展检测中可继续查看和刷新详情', content.includes('检测中') && (await homePage.locator('#drawer-body [data-act="detail"]').isEnabled()));
+  // 编辑 A 后取消，再新建。反复按快捷键不得把新内容提交给旧环境。
+  await homePage.locator('#drawer-foot [data-act="edit-profile"]').click();
+  await homePage.locator('#f-name').waitFor();
   await homePage.keyboard.press('Escape');
+  let posted = 0, patched = 0, releaseSave, createBody, editBody;
+  const waitSave = new Promise(resolve => {releaseSave = resolve;});
+  await homePage.route('**/api/v1/profiles/desk0001', async route => {
+    if (route.request().method() === 'PATCH') {patched++;editBody=route.request().postDataJSON();}
+    await reply(route,mockProfiles[0]);
+  });
+  await homePage.route('**/api/v1/profiles', async route => {
+    if (route.request().method() === 'POST') {
+      posted++;
+      createBody=route.request().postDataJSON();
+      await waitSave;
+      return reply(route,{id:'save-test',name:'只新建一次',fp_seed:17});
+    }
+    return reply(route,{profiles:mockProfiles});
+  });
+  await homePage.click('#btn-quick-new');
+  await homePage.locator('#f-pack-list input').uncheck();
+  await homePage.selectOption('#f-proxy-id','42');
+  await homePage.fill('#f-name','只新建一次');
+  const firstPost = homePage.waitForRequest(req => req.url().endsWith('/api/v1/profiles') && req.method()==='POST');
+  await homePage.keyboard.press('Control+Enter');
+  await firstPost;
+  await homePage.keyboard.press('Control+Enter');
+  await homePage.keyboard.press('Escape');
+  await homePage.click('#btn-quick-new');
+  await homePage.fill('#f-name','另一份草稿');
+  const updated = homePage.waitForResponse(resp => resp.url().endsWith('/api/v1/profiles') && resp.request().method()==='GET');
+  releaseSave();
+  await (await updated).finished();
+  check('连续快捷键只提交当前表单一次', posted===1 && patched===0, 'POST='+posted+' PATCH='+patched);
+  check('迟到的保存结果不关闭新草稿', await homePage.locator('#drawer.open #f-name').count()===1 && await homePage.inputValue('#f-name')==='另一份草稿');
+  await homePage.keyboard.press('Escape');
+  check('取消默认包时明确提交空列表', Array.isArray(createBody?.pack_ids) && createBody.pack_ids.length===0);
+  check('选库条目只提交所选编号，不混入手填地址',createBody?.proxy_id===42 && createBody?.proxy==='');
+  await homePage.locator('tr[data-row-id="desk0001"] [data-act="detail"]').first().click();
+  await homePage.locator('#drawer-foot [data-act="edit-profile"]').click();
+  await homePage.fill('#f-note','只改备注');
+  await homePage.click('#f-submit');
+  await homePage.locator('#drawer.open').waitFor({state:'hidden'});
+  check('代理库缺少原条目时只提交改动的备注',patched===1 && editBody?.note==='只改备注' && Object.keys(editBody).length===1);
   await homePage.fill('#f-q','不存在的分组');
   await homePage.click('[data-act="reset-filters"]');
   check('无结果可清除所有筛选', await homePage.locator('tr[data-row-id]').count()===2);

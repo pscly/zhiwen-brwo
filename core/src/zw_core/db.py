@@ -261,17 +261,22 @@ class Database:
 
 
 _db: Database | None = None
+_db_lock = threading.Lock()
 
 
 def get_db() -> Database:
     global _db
-    if _db is None:
-        s = get_settings()
-        _db = Database(s.db_path)
-        _db.init_schema()
-    return _db
+    # 启动时多个线程会同时读取配置和环境。只有完成建表和迁移的实例才能共享。
+    with _db_lock:
+        path = get_settings().db_path
+        if _db is None or _db.path != path:
+            database = Database(path)
+            database.init_schema()
+            _db = database
+        return _db
 
 
 def reset_db() -> None:
     global _db
-    _db = None
+    with _db_lock:
+        _db = None

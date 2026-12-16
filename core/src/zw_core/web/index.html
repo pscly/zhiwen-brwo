@@ -790,7 +790,7 @@ input::placeholder,textarea::placeholder{opacity:1;color:var(--ink-3)}
 
 <!-- 抽屉：新建表单与详情共用同一套外壳，避免两套间距规则打架 -->
 <div class="scrim" id="scrim"></div>
-<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+<aside class="drawer" id="drawer" inert role="dialog" aria-modal="true" aria-labelledby="drawer-title">
   <div class="drawer-h">
     <h2 id="drawer-title">详情</h2>
     <div class="grow"></div>
@@ -1024,7 +1024,7 @@ async function api(method, path, body, opt) {
   const t0 = performance.now();
   let resp;
   try {
-    resp = await fetch(path, { method, headers, body: body === undefined || body === null ? undefined : JSON.stringify(body), cache: 'no-store' });
+    resp = await fetch(path, { method, headers, signal: opt.signal, body: body === undefined || body === null ? undefined : JSON.stringify(body), cache: 'no-store' });
   } catch (e) {
     S.latency = null;
     throw new ZwError('NETWORK', '连不上 core 服务', '请打开知纹客户端，确认已连接后点击「打开控制台」。', 0, false);
@@ -1238,8 +1238,12 @@ function confirmDanger(cfg) {
   });
 }
 
+let drawerOpener = null;
 function openDrawer(cfg) {
   const dr = $('#drawer');
+  if (!dr.classList.contains('open')) drawerOpener = document.activeElement;
+  dr.inert = false;
+  $('.app').inert = true;
   dr.className = 'drawer' + (cfg.wide ? ' wide' : '');
   $('#drawer-title').innerHTML = cfg.rawTitle ? (cfg.title || '') : esc(cfg.title || '');
   $('#drawer-body').innerHTML = cfg.body || '';
@@ -1248,10 +1252,15 @@ function openDrawer(cfg) {
   dr.classList.add('open');
   // 同上：抽屉的底栏按钮也在容器里而不在 body 里
   if (cfg.onMount) cfg.onMount(dr, dr);
+  if (!dr.contains(document.activeElement)) $('#drawer-x').focus({ preventScroll: true });
 }
 function closeDrawer() {
   $('#scrim').classList.remove('show');
   $('#drawer').classList.remove('open');
+  $('#drawer').inert = true;
+  $('.app').inert = false;
+  if (drawerOpener?.isConnected && !$('#dlg').open) drawerOpener.focus({ preventScroll: true });
+  drawerOpener = null;
 }
 
 /* 行内"更多"菜单：fixed 定位，避免被表格 overflow 裁掉 */
@@ -1655,9 +1664,10 @@ function openProfileForm(profile) {
   const p = profile || {};
   const isEdit = !!profile;
   const proxyOpts = (S.proxies && S.proxies.proxies) || [];
-  const proxySelect = proxyOpts.length
-    ? `<select class="select" id="f-proxy-id"><option value="">不使用代理库</option>${proxyOpts.map((x) => `<option value="${escAttr(x.id)}" ${p.proxy_id === x.id ? 'selected' : ''}>${esc(x.label)} · ${esc(x.scheme)}://${esc(x.host)}:${esc(x.port)}</option>`).join('')}</select>`
-    : `<div class="pending-note"><span>◷</span>代理库还是空的，先直接填代理地址；需要长期复用就去「代理」页新增一条</div>`;
+  const retained = p.proxy_id && !proxyOpts.some(x => String(x.id) === String(p.proxy_id));
+  const proxySelect = `<select class="select" id="f-proxy-id"><option value="">不使用代理库</option>
+    ${retained ? `<option value="${escAttr(p.proxy_id)}" selected>保留当前绑定（库条目暂不可用）</option>` : ''}
+    ${proxyOpts.map(x => `<option value="${escAttr(x.id)}" ${String(p.proxy_id) === String(x.id) ? 'selected' : ''}>${esc(x.label || x.host)} · ${esc(x.host)}:${esc(x.port)}</option>`).join('')}</select>`;
 
   const body = `
     <div class="form-sec">
@@ -1676,8 +1686,7 @@ function openProfileForm(profile) {
         <div class="field" style="grid-column:1/-1">
           <label>要带哪些扩展包 <span class="badge">创建时选择</span></label>
           <div id="f-pack-list" class="mt2" style="display:flex;flex-direction:column;gap:6px;max-height:190px;overflow:auto"></div>
-          <div class="hint mt1">勾了就只带这些；<b>一个都不勾 = 干净环境</b>（不带任何插件）。
-            想改已有环境的插件，去环境详情里逐个增减。</div>
+          <div class="hint mt1">只带勾选的包。取消全部勾选即可创建无扩展包的环境。</div>
         </div>
       </div>
     </div>`}
@@ -1703,13 +1712,9 @@ function openProfileForm(profile) {
     <div class="form-sec">
       <h3>网络</h3>
       <div class="form-grid">
-        ${field('代理库', proxySelect, proxyOpts.length ? '选库里的代理会自动补上凭据：带用户名密码的代理不能写进 --proxy-server（Chromium 不支持），会由本机中继代填认证头再转发给真实代理。早年"生成认证扩展"那条路已不通（Chrome 137 起忽略 --load-extension），现在一律走中继。' : '')}
-        ${field('代理地址', `<input class="input mono" id="f-proxy" value="${escAttr(p.proxy_id ? '' : (p.proxy || ''))}" placeholder="${p.proxy_id ? '（当前用代理库里的条目，留空即可）' : 'http://127.0.0.1:7890 或 socks5://user:pass@host:port'}">`,
-          // 绑了库条目时**不要**把这个框填成库里的地址：那会变成"库 + 手填"两个来源，
-          // 而手填的优先级更高（proxy 字段优先于 proxy_id），用户一保存就把库绑定挤掉了。
-          // 实测过：`proxy` 现在会被后端补成展示串，直接回填进这个框就会造成这个后果。
-          p.proxy_id ? '当前用的是代理库里的条目；要改回手填，先把上面「代理库」选成"不使用代理库"。'
-                     : '这里是上游地址的唯一真相；代理库只是填进来的便捷来源。')}
+        ${field('代理库', proxySelect, proxyOpts.length || retained ? '使用库中的地址。需要认证时由本机中继处理。' : '库里暂无条目，可在「代理」页添加。')}
+        ${field('代理地址', `<input class="input mono" id="f-proxy" value="${escAttr(p.proxy_id ? '' : (p.proxy || ''))}" placeholder="留空即直连" autocomplete="off">`,
+          '使用账号密码时请在代理库添加。改为手填前，先选择「不使用代理库」。')}
       </div>
     </div>
 
@@ -1731,9 +1736,6 @@ function openProfileForm(profile) {
           <label class="switch"><input type="checkbox" id="f-sync_enabled" ${p.sync_enabled !== false ? 'checked' : ''}> 允许同步</label>
           <label class="switch"><input type="checkbox" id="f-cdp_enabled" ${p.cdp_enabled !== false ? 'checked' : ''}> 开放 CDP 端口</label>
           <label class="switch"><input type="checkbox" id="f-ephemeral" ${p.ephemeral ? 'checked' : ''} ${isEdit ? 'disabled' : ''}> 临时环境（不可导出）</label>
-          ${isEdit ? '' : `<label class="switch" title="默认带上「默认扩展包」（插件+数据）；取消勾选建一个干净的，适合对照测试或排查是不是插件导致的问题"><input type="checkbox" id="f-with_default_packs" ${p.with_default_packs !== false ? 'checked' : ''}> 带上默认扩展包</label>`}
-        </div></div>
-        <div style="display:none">
         </div></div>
       </div>
       <div class="hint mt2">关闭 CDP 后 cookie / 页面类接口都不可用（它们全靠调试端口）。</div>
@@ -1747,23 +1749,22 @@ function openProfileForm(profile) {
     title: isEdit ? `编辑 <span class="mono faint">${esc(profile.name)}</span>` : '新建环境', rawTitle: true,
     body, footer, wide: true,
     onMount(root) {
-      // 代理库选择与手填地址是同一个字段的两个来源：选库就自动把地址补进输入框，
-      // 否则用户会以为"我选了库但地址是空的"是 bug。
+      // 代理来源互斥。库内地址和凭据不回填到手动输入框。
       const pid = $('#f-proxy-id', root);
-      if (pid) pid.addEventListener('change', () => {
-        const hit = proxyOpts.find((x) => x.id === pid.value);
-        const addr = $('#f-proxy', root);
-        if (hit && addr) addr.value = `${hit.scheme}://${hit.host}:${hit.port}`;
-      });
+      const addr = $('#f-proxy', root);
+      const updateSource = () => {
+        addr.disabled = !!pid.value;
+        addr.placeholder = pid.value ? '使用上方库条目' : '留空即直连';
+      };
+      pid.addEventListener('change', updateSource);
+      updateSource();
+      const initial = isEdit ? collectProfileForm() : null;
       $('#f-name', root).focus();
       // root 现在是整个抽屉（含 #drawer-foot），底栏的提交按钮能正常取到
       const submitBtn = $('#f-submit', root);
-      if (submitBtn) submitBtn.addEventListener('click', () => submitProfileForm(profile));
+      if (submitBtn) submitBtn.addEventListener('click', () => submitProfileForm(profile, initial));
       // 插件勾选列表：**只在这里填一次**（不是每次提交都填）
       if (!isEdit) fillPackPicker();
-      root.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) submitProfileForm(profile);
-      });
     },
   });
 }
@@ -1773,24 +1774,29 @@ function openProfileForm(profile) {
    后者每次提交都会跑，会把用户勾好的 checkbox 用 is_default 重新渲染，
    手选结果被冲掉（看起来像"界面不记我的选择"）。
    而且异步 .then 晚于同步读取，首次提交时 DOM 还是空的，picked 恒为 []。 */
-function fillPackPicker(){
+async function fillPackPicker() {
   const box = $('#f-pack-list');
-  if (!box) return;
-  api('GET', '/api/v1/packs').then((d) => {
-    const packs = (d && (d.packs || d.items)) || [];
+  if (!box || box.getAttribute('aria-busy') === 'true') return;
+  box.setAttribute('aria-busy', 'true');
+  box.innerHTML = '<span class="faint">正在读取扩展包…</span>';
+  const retry = '<button class="btn xs" data-act="reload-packs">刷新列表</button>';
+  try {
+    const data = await api('GET','/api/v1/packs',null,{signal:AbortSignal.timeout(8000)});
+    const packs = data.packs || data.items || [];
     if (!packs.length) {
-      // 空的时候**不能只留一片空白**：用户会以为"这功能不存在"或"界面坏了"，
-      // 也找不到去哪里补包。给一句能动手的话 + 一个直达按钮。
-      box.innerHTML = '<div class="pending-note"><span>◷</span>还没有扩展包。先去「扩展包」页导入'
-        + '（或从控制台拉取），之后新建环境就能在这里勾选要带哪些插件。'
-        + '<button class="btn xs ghost" data-act="goto-packs" style="margin-left:6px">去扩展包页</button></div>';
+      box.innerHTML = `<div class="row wrap"><span class="faint">暂无扩展包，可直接创建。</span>
+        <a class="btn xs ghost" href="#/extensions" target="_blank" rel="noopener">在新标签页管理扩展</a>${retry}</div>`;
       return;
     }
     box.innerHTML = packs.map(p =>
       `<label class="switch"><input type="checkbox" value="${escAttr(p.id)}" ${p.is_default ? 'checked' : ''}> ` +
-      `${esc(p.name)} <span class="muted">（${p.extension_count || 0} 个扩展${p.with_data ? '，带数据' : ''}）</span></label>`
+      `${esc(p.name)} ${p.is_default ? '<span class="badge">默认</span>' : ''}<span class="muted">（${p.extension_count || 0} 个扩展${p.with_data ? '，带数据' : ''}）</span></label>`
     ).join('');
-  }).catch(() => { box.innerHTML = '<span class="muted">读取扩展包失败</span>'; });
+  } catch {
+    box.innerHTML = `<div class="row wrap"><span class="faint">读取失败。继续创建将不带扩展包。</span>${retry}</div>`;
+  } finally {
+    box.setAttribute('aria-busy','false');
+  }
 }
 
 function collectProfileForm() {
@@ -1824,26 +1830,27 @@ function collectProfileForm() {
     sync_enabled: b('f-sync_enabled'),
     cdp_enabled: b('f-cdp_enabled'),
   };
-  // 只在**新建**时有这个勾选（改环境时不动已绑定的扩展集合）
-  // 填「插件」勾选列表：列出所有扩展包，默认包预勾上
-  const wdp = $('#f-with_default_packs');
-  if (wdp) payload.with_default_packs = !!wdp.checked;
-  // 勾选的包（给了就以它为准，忽略 with_default_packs）
-  // **无条件传**：空数组表示"一个都不带"（干净环境）。
-  // 以前 `if (picked.length)` —— 空勾选就不传，后端于是按默认包带全套，
-  // 与界面文案「一个都不勾 = 干净环境」正好相反。
+  // 扩展包只保留一个选择来源。空数组明确表示本次不带扩展包。
   const picker = document.querySelector('#f-pack-list');
   if (picker) {
     payload.pack_ids = [...picker.querySelectorAll('input[type=checkbox]:checked')]
       .map(i => i.value).filter(Boolean);
   }
   const pidNode = $('#f-proxy-id');
-  if (pidNode && pidNode.value) payload.proxy_id = pidNode.value;
+  if (pidNode) {
+    payload.proxy_id = pidNode.value ? Number(pidNode.value) : null;
+    if (payload.proxy_id) payload.proxy = '';
+  }
   return payload;
 }
 
-async function submitProfileForm(profile) {
-  const btn = $('#f-submit');
+async function submitProfileForm(profile, initial) {
+  const btn = $('#drawer.open #f-submit');
+  if (!btn || btn.disabled) return;
+  if ($('#f-pack-list')?.getAttribute('aria-busy') === 'true') {
+    toast('正在读取扩展包，请稍后再创建', 'info');
+    return;
+  }
   const payload = collectProfileForm();
   // 前端先拦一次必填，省掉一次"提交了才报错"的往返
   if (!payload.name) {
@@ -1853,14 +1860,20 @@ async function submitProfileForm(profile) {
     toast('名称不能为空', 'err', { hint: '环境名是唯一标识，CLI 与 API 都用它当 ref。' });
     return;
   }
+  btn.disabled = true;
   btn.classList.add('loading');
   try {
     if (profile) {
-      // 编辑时把 null 值剔掉：后端只接受白名单字段，null 会被当成"要清空"
-      const body = { ...payload };
-      if (body.fp_hardware === null) delete body.fp_hardware;
-      await api('PATCH', `/api/v1/profiles/${encodeURIComponent(profile.id)}`, body);
-      toast(`已保存 ${payload.name}`, 'ok');
+      // 只提交用户实际改动的字段。代理来源切换时一定要成对清理旧值。
+      const body = Object.fromEntries(Object.entries(payload).filter(([key, value]) =>
+        JSON.stringify(value) !== JSON.stringify(initial[key])));
+      if ('proxy_id' in body || 'proxy' in body) Object.assign(body,{proxy_id:payload.proxy_id,proxy:payload.proxy});
+      if (Object.keys(body).length) {
+        const saved = await api('PATCH', `/api/v1/profiles/${encodeURIComponent(profile.id)}`, body);
+        toast(`已保存 ${payload.name}`, 'ok', {hint:saved.needs_restart?.length ? '部分设置将在下次启动时生效。' : ''});
+      } else {
+        toast('设置没有变化', 'info');
+      }
     } else {
       const created = await api('POST', '/api/v1/profiles', payload);
       toast(`已创建 ${payload.name}`, 'ok', { detail: `种子 ${created.fp_seed} · id ${created.id}` });
@@ -1873,10 +1886,12 @@ async function submitProfileForm(profile) {
           + '\n\n环境本身可以正常用，去「环境详情 → 扩展」里可以补装。');
       }
     }
-    closeDrawer();
-    await refreshView(true);
+    // 如果用户已关闭或改开另一份表单，不要碰新草稿。
+    if (btn === $('#drawer.open #f-submit')) closeDrawer();
+    await refreshView({force:true});
   } catch (e) {
     toastErr(e, profile ? '保存失败' : '创建失败');
+    btn.disabled = false;
     btn.classList.remove('loading');
   }
 }
@@ -4208,14 +4223,7 @@ function onAct(act, node, ev) {
         .catch((e) => toastErr(e, '接管失败'));
       break;
     }
-    case 'goto-packs': {
-      // 空状态里的"去扩展包页"：关掉抽屉再切视图，否则抽屉会盖住目标页
-      const closeBtn = document.querySelector('[data-act="drawer-close"]');
-      if (closeBtn) closeBtn.click();
-      const nav = document.querySelector('#nav .nav-item[data-view="packs"]');
-      if (nav) nav.click();
-      break;
-    }
+    case 'reload-packs': fillPackPicker(); break;
     case 'pack-usage': {
       api('GET', `/api/v1/packs/${encodeURIComponent(node.dataset.id)}/usage`)
         .then((d) => {
@@ -4565,6 +4573,13 @@ document.addEventListener('change', (ev) => {
 
 });
 document.addEventListener('keydown', (ev) => {
+  // 共用抽屉只绑定一次快捷键，始终由当前提交按钮决定新建或编辑对象。
+  if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && !ev.isComposing
+      && !$('#dlg').open && $('#drawer.open')?.contains(ev.target)) {
+    ev.preventDefault();
+    if (!ev.repeat) $('#drawer.open #f-submit')?.click();
+    return;
+  }
   if (ev.key === 'Enter' && ev.target.id === 'a-profile') { ev.preventDefault(); onAct('audit-apply', ev.target); }
   if (ev.key === 'Escape') {
     if ($('#dlg').open) return; // 浏览器先关最上层的原生弹窗。

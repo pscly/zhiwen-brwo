@@ -520,7 +520,7 @@ def test_delivery_checklist_is_not_stale():
     expect = {
         "console-ui-check": 105,
         "gui-check": 53,
-        "ui-check": 73,
+        "ui-check": 80,
         "desktop-check": 19,
         "remote-console": 12,
         "tabs-check": 13,
