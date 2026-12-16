@@ -30,9 +30,13 @@ def test_selftest_does_not_touch_live_database_identity_or_port(desktop, monkeyp
     from zw_core.services import manager, proc
 
     run = proc.run_hidden
+    probes = []
 
     def isolated_probe(cmd, **kwargs):
-        assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["capture_output"]
+        # 这个入口也调用 Windows 的 icacls 来保护配置文件。只核对自检子进程。
+        if "--selftest-probe" in cmd:
+            probes.append(cmd)
+            assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["capture_output"]
         return run(cmd, **kwargs)
 
     monkeypatch.setattr(proc, "run_hidden", isolated_probe)
@@ -44,7 +48,7 @@ def test_selftest_does_not_touch_live_database_identity_or_port(desktop, monkeyp
     stopped = []
     monkeypatch.setattr(manager, "stop_leased_browsers", lambda: stopped.append(True))
     assert client.selftest(show_dialog=False) == 0
-    assert not stopped
+    assert len(probes) == 1 and not stopped
     assert config.get_settings() is settings and db.get_db() is database
     assert {k: v for k, v in os.environ.items() if k.startswith("ZW_")} == original
     assert client.config_path().read_bytes() == contents
