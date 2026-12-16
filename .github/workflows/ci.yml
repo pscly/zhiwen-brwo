@@ -92,3 +92,23 @@ jobs:
           path: hub-dist/*
           if-no-files-found: error
           retention-days: 7
+
+  windows-smoke:
+    name: Windows 客户端关键回归
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      NO_PROXY: 127.0.0.1,localhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 自检、端口复用、内核版本、站点存储和代理中继
+        env:
+          ZW_CLIENT_HOME: ${{ runner.temp }}\unit-client
+        run: |
+          python -m pip install -e ./core -e ./hub pytest pytest-asyncio pytest-timeout
+          python -m pytest tests/test_client.py tests/test_attach_version.py tests/test_no_console.py tests/test_engine_windows_status.py tests/test_storage_origins.py tests/test_proxyrelay.py -q -rs --timeout=90 --timeout-method=thread --durations=10

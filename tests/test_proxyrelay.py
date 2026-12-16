@@ -90,15 +90,6 @@ def _dial(port: int) -> socket.socket:
     return sock
 
 
-def _closed_port() -> int:
-    """拿一个确定没人监听的端口（绑了再放）。"""
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 def _wait_until(pred, timeout: float = 3.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -496,17 +487,23 @@ def test_socks5_bad_credentials_surface_as_502(socks_upstream, relay) -> None:
 
 # ══ 5. 上游不可达 → 502 + 明确原因 ═══════════════════════
 def test_unreachable_upstream_gives_502(relay) -> None:
-    dead = _closed_port()
-    spec = ProxySpec("http", "127.0.0.1", dead, "user", "pass")
-    srv = relay(spec)
-    client = _dial(srv.port)
-    try:
-        client.sendall(
-            b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
-        )
-        head, rest = _recv_head(client)
-    finally:
-        client.close()
+    # 只绑定不监听，保证端口不会在测试中被重新分配。Windows 对关闭端口
+    # 可能重试数秒，让测试中继先于客户端的读取超时返回可检查的错误。
+    with socket.socket() as unavailable:
+        unavailable.bind(("127.0.0.1", 0))
+        dead = unavailable.getsockname()[1]
+        spec = ProxySpec("http", "127.0.0.1", dead, "user", "pass")
+        srv = relay(spec, idle_timeout=1.5)
+        with _dial(srv.port) as client:
+            client.sendall(
+                b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+            )
+            head, rest = _recv_head(client)
+            # 错误正文可能与响应头分包到达。
+            length = next(int(line.split(b":", 1)[1]) for line in head.splitlines()
+                          if line.lower().startswith(b"content-length:"))
+            rest += _recv_exact(client, length - len(rest))
+            assert len(rest) == length
 
     assert head.startswith(b"HTTP/1.1 502 Bad Gateway"), head
     text = rest.decode("utf-8", "replace")
