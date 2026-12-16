@@ -123,3 +123,33 @@ def test_unsafe_path_rejected():
     with pytest.raises(bundle.BundleError) as exc:
         bundle.extract_to(buf.getvalue(), Path(tempfile.mkdtemp()))
     assert exc.value.code == "UNSAFE_PATH"
+
+
+@pytest.mark.parametrize("member", ["/udd/file", "udd/test.", "udd/CON.txt", "udd/other:stream", "UDD2/a", "udd/copy"])
+def test_windows_import_checks_all_headers_before_writing(tmp_path, member):
+    import io
+    import tarfile
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        tar.addfile(tarfile.TarInfo("udd/Copy"))
+        tar.addfile(tarfile.TarInfo(member))
+    dest = tmp_path / "stage"
+    with pytest.raises(bundle.BundleError):
+        bundle.extract_to(buf.getvalue(), dest)
+    assert not (dest / "udd" / "Copy").exists()
+
+
+@pytest.mark.parametrize("file,content", [
+    ("cookies.json", "null"), ("cookies.json", '[""]'), ("storage.json", "{"), ("manifest.json", "[]")])
+def test_bad_restore_metadata_is_not_interpreted_as_empty(tmp_path, file, content):
+    (tmp_path / file).write_text(content)
+    with pytest.raises(bundle.BundleError, match="损坏"):
+        bundle.read_side_files(tmp_path)
+
+
+def test_reject_excessive_header_cost_before_derivation(fake_udd, monkeypatch):
+    blob, _ = bundle.pack(fake_udd, "pid1", "x", 1, "sample", fingerprint={"seed": 1})
+    monkeypatch.setattr(crypto, "derive_key", lambda *a: pytest.fail("超出预算时不应派生密钥"))
+    with pytest.raises(bundle.BundleError, match="参数"):
+        bundle.unpack(blob[:28] + b"\xff" * 4 + blob[32:], "sample")

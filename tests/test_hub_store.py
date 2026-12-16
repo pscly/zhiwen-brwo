@@ -96,3 +96,31 @@ def test_concurrent_put_only_one_writer(store):
         winners = [n for n in pool.map(write, range(16)) if n is not None]
     assert len(winners) == 1
     assert store.get_blob("p001", 1) == str(winners[0]).encode()
+
+
+def test_incomplete_upload_is_reserved_but_not_offered(store: Store):
+    store.put_blob("p001", 1, b"first", "fp")
+    store.set_latest("p001", 1)
+    store._blob_path("p001", 2).write_bytes(b"interrupted")
+    revisions, highest = store.revision_history("p001")
+    assert [x.revision for x in revisions] == [1] and highest == 2
+    store.put_blob("p001", highest + 1, b"next", "fp")
+    assert store.get_blob("p001", 2) == b"interrupted"
+    assert store.get_latest("p001")["revision"] == 1
+    store._blob_path("p001", 3).unlink()
+    assert store.list_revisions("p001") == [1]
+    assert store.revision_history("p001")[1] == 3
+    with pytest.raises(HubError, match="不存在"):
+        store.set_latest("p001", 3)
+
+
+def test_deleting_published_snapshot_never_promotes_an_unpublished_upload(store: Store):
+    store.put_blob("p001", 1, b"first", "fp")
+    store.set_latest("p001", 1)
+    store.put_blob("p001", 2, b"unpublished", "fp")
+    store.delete_blob("p001", 1)
+    assert store.list_revisions("p001") == [2]
+    with pytest.raises(HubError) as exc:
+        store.get_latest("p001")
+    assert exc.value.code == "NO_LATEST"
+    assert store.get_blob("p001", 2) == b"unpublished"

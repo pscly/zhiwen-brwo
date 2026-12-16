@@ -96,7 +96,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // （这个假失败被 check-all.sh 抓出来过）。
   // 真正要验的是：**页面没有额外写入/改写令牌**。
   const tokInStore = await page.evaluate(() => localStorage.getItem('zw_token') || '');
-  check('页面没有擅自改写本地令牌', tokInStore === T, `store=${tokInStore} expected=${T}`);
+  check('页面没有擅自改写本地令牌', tokInStore === T, '页面更改了原有令牌');
 
   // 用户要求：插件"及其数据"要能打包放进**控制台**，并可设成新建环境默认带上。
   // 这个能力以前只有桌面客户端有，浏览器里打开控制台找不到入口（功能在、入口不在）。
@@ -195,6 +195,145 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await page.screenshot({ path: path.join(SHOT, `zhiwen-ui-${v}.png`) });
   }
 
+  console.log('== 工作台、键盘操作与同步恢复 ==');
+  const homePage = await browser.newPage({ viewport:{width:1280,height:800}, colorScheme:'light' });
+  homePage.setDefaultTimeout(8000);
+  homePage.on('pageerror', e => errors.push('工作台检查 ' + e.message));
+  await homePage.addInitScript(tok => localStorage.setItem('zw_token', tok), T);
+  const mockProfiles = [
+    {id:'desk0001',name:'示例环境 A',state:'stopped',sync_enabled:true,created_at:123,group_name:''},
+    {id:'desk0002',name:'示例环境 B',state:'stopped',sync_enabled:true,created_at:456,group_name:'常用'},
+  ];
+  const serverIndex = Array.from({length:184},(_,i) => ({
+    profile_id:'desk'+String(i+1).padStart(4,'0'),latest_revision:2,updated_at:1720000000-i,latest_size:1048576
+  }));
+  const reply = (route,data) => route.fulfill({json:{ok:true,data}});
+  let blank = true, down = false, querySafe = false, importSafe = false, pulls = 0, kept = false;
+  const samplePw = '验收测试 +%&';
+  await homePage.route('**/api/v1/profiles',route => reply(route,{profiles:blank ? [] : mockProfiles}));
+  await homePage.route('**/api/v1/stats',route => reply(route,{
+    profiles:blank ? 0 : 2,running:0,by_state:blank ? {} : {stopped:2},max_running:20,disk_bytes:1200000,
+    engine:{ok:true,version:'Chromium 159.0.00000.000'},groups:blank ? [] : [{name:'',count:1},{name:'常用',count:1}]
+  }));
+  await homePage.route('**/api/v1/events',route => reply(route,{events:[{id:1,action:'profile.update',ts:1720000000,result:'ok',profile_id:'desk0002'}]}));
+  await homePage.route('**/api/v1/sync/remote',route => reply(route,{profiles:serverIndex}));
+  await homePage.route('**/api/v1/sync/state',route => reply(route,{
+    profiles:blank ? [] : mockProfiles.map(p => ({...p,profile_id:p.id,enabled:true,state:'dirty',revision:1})),
+    hub_configured:true,hub_ok:!down,hub_url:'http://192.168.3.5:8700'
+  }));
+  await homePage.route('**/api/v1/sync/*/diff*',route => {
+    const req=route.request();
+    querySafe = !new URL(req.url()).search && decodeURIComponent(req.headers()['x-zw-sync-password']||'') === samplePw;
+    return reply(route,{local_revision:1,remote_revision:2,needs_pull:true,enabled:true});
+  });
+  await homePage.route('**/api/v1/profiles/import*',route => {
+    const req = route.request();
+    importSafe = !new URL(req.url()).search && decodeURIComponent(req.headers()['x-zw-sync-password']||'') === samplePw;
+    return reply(route,{profile:mockProfiles[0]});
+  });
+  await homePage.route('**/api/v1/sync/*/pull',route => {
+    pulls++;
+    const data=route.request().postDataJSON();
+    kept = data.apply_settings === false && !data.force;
+    return reply(route,{...mockProfiles[0],revision:2});
+  });
+  await homePage.goto(B, {waitUntil:'networkidle'});
+  const home = homePage.locator('.home-start');
+  await home.waitFor();
+  check('首次进入时可直接新建或拉取', await home.locator('[data-act="new-profile"]').isVisible() && await home.locator('[data-act="go-sync"]').isVisible());
+  await homePage.screenshot({path:path.join(SHOT,'zhiwen-ui-first.png')});
+  await home.locator('[data-act="new-profile"]').click();
+  await homePage.locator('#drawer.open').waitFor();
+  check('首页新建可打开真实表单', await homePage.locator('#drawer.open input').count() > 0);
+  await homePage.keyboard.press('Escape');
+  blank=false;
+  await homePage.click('#btn-refresh');
+  await homePage.locator('.home-start [data-act="start"]').waitFor();
+  check('工作台选择最近使用的环境', (await home.textContent()).includes('示例环境 B'));
+  check('内核状态未被长版本号遮挡', await homePage.evaluate(() => {
+    const status = [...document.querySelectorAll('.overview .kpi-val')].find(e => e.innerText.includes('就绪'));
+    return status && status.scrollWidth <= status.clientWidth+1;
+  }));
+  await homePage.click('[data-act="ev-toggle"]');
+  check('活动显示中文且能展开详情', await homePage.locator('[data-act="ev-toggle"][aria-expanded="true"]').count()===1 && (await homePage.locator('.ev-a').first().innerText())==='更新环境');
+  await homePage.click('[data-act="goto-group"][data-group=""]');
+  await homePage.locator('#f-q').waitFor();
+  check('未分组只显示未分组的环境', await homePage.locator('tr[data-row-id]').count()===1 && await homePage.locator('tr[data-row-id="desk0001"]').count()===1);
+  // 用户打开详情后立刻关闭，下一份表单不应被旧请求覆盖。
+  let releaseDetail;
+  const detailPending = new Promise(resolve => { releaseDetail = resolve; });
+  await homePage.route('**/api/v1/profiles/desk0001',async route => {
+    await detailPending;
+    await reply(route, mockProfiles[0]);
+  });
+  const requested = homePage.waitForRequest('**/api/v1/profiles/desk0001');
+  await homePage.locator('tr[data-row-id="desk0001"] [data-act="detail"]').first().click();
+  await requested;
+  await homePage.keyboard.press('Escape');
+  await homePage.click('#btn-quick-new');
+  await homePage.fill('#f-name','写到一半的名称');
+  const responded = homePage.waitForResponse('**/api/v1/profiles/desk0001');
+  releaseDetail();
+  await (await responded).finished();
+  await homePage.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(null)))));
+  check('慢响应不会覆盖下一份表单', await homePage.locator('#drawer.open #f-name').count() === 1 && await homePage.inputValue('#f-name') === '写到一半的名称');
+  await homePage.keyboard.press('Escape');
+  await homePage.fill('#f-q','不存在的分组');
+  await homePage.click('[data-act="reset-filters"]');
+  check('无结果可清除所有筛选', await homePage.locator('tr[data-row-id]').count()===2);
+  await homePage.click('[data-view="overview"]');
+  await home.waitFor();
+  await homePage.keyboard.press('Control+k');
+  await homePage.locator('#f-q:focus').waitFor();
+  await homePage.keyboard.type('desk0002');
+  check('Ctrl+K 跨页搜索保持输入焦点', await homePage.locator('#f-q:focus').count()===1 && await homePage.locator('tr[data-row-id]').count()===1);
+  await homePage.click('[data-view="sync"]');
+  await homePage.locator('#sync-q').waitFor();
+  check('184 个远端环境按页显示',await homePage.locator('.remote-tile').count()===15);
+  await homePage.click('[data-act="sync-next"]');
+  check('同步列表可翻页',await homePage.locator('[data-act="sync-import"][data-id="desk0016"]').isVisible());
+  await homePage.fill('#sync-q','desk0184');
+  check('可以从末页按编号定位快照',await homePage.locator('.remote-tile').count()===1 && await homePage.locator('[data-act="sync-import"][data-id="desk0184"]').isVisible());
+  await homePage.fill('#sync-q','');
+  await homePage.fill('#sync-pw',samplePw);
+  await homePage.click('[data-act="sync-diff"][data-id="desk0001"]');
+  await homePage.locator('#dlg .kv').waitFor();
+  check('同步差异请求的网址不含主密码',querySafe);
+  await homePage.keyboard.press('Escape');
+  await homePage.click('[data-act="sync-pull"][data-id="desk0001"]');
+  await homePage.locator('#pull-keep-settings').waitFor();
+  await homePage.keyboard.press('Escape');
+  check('取消恢复不发送拉取请求',pulls===0);
+  await homePage.click('[data-act="sync-pull"][data-id="desk0001"]');
+  await homePage.check('#pull-keep-settings');
+  await homePage.click('#cf-ok');
+  await homePage.locator('#dlg[open]').waitFor({state:'hidden'});
+  check('恢复时显式保留本机设置并避免强制覆盖',pulls===1 && kept);
+  check('主密码不写入浏览器存储或 HTML 属性',await homePage.evaluate(pw => !localStorage.getItem('zw_sync_pw') && !document.body.innerHTML.includes(pw) && document.querySelector('#sync-pw').getAttribute('value') === null,samplePw));
+  await homePage.click('[data-act="clear-password"]');
+  check('可清空当前会话中的主密码',await homePage.inputValue('#sync-pw')==='');
+  await homePage.click('[data-act="import-file"]');
+  await homePage.setInputFiles('#im-file',{name:'示例.zwp',mimeType:'application/octet-stream',buffer:Buffer.from('fixture')});
+  await homePage.fill('#im-pass',samplePw);
+  await homePage.click('#im-go');
+  await homePage.locator('#dlg[open]').waitFor({state:'hidden'});
+  check('快照导入请求的网址不含主密码',importSafe);
+  down=true;
+  await homePage.click('[data-view="overview"]');
+  await home.waitFor();
+  check('已配置但断线时明确提示连接失败',(await homePage.innerText('.overview')).includes('连接失败'));
+  down=false;
+  await homePage.setViewportSize({width:420,height:900});
+  await homePage.emulateMedia({colorScheme:'dark'});
+  await homePage.click('#btn-refresh');
+  await homePage.locator('.overview .kv-v').filter({hasText:'已连接'}).waitFor();
+  check('窄窗总览不溢出',await homePage.evaluate(() => {
+    const els=['#nav','#view','.topbar','.overview','.home-start'];
+    return els.every(s => {const el=document.querySelector(s);return el.scrollWidth <= el.clientWidth+1;});
+  }));
+  await homePage.screenshot({path:path.join(SHOT,'zhiwen-ui-dark-narrow.png')});
+  await homePage.close();
+
   // 绑了**代理库**的环境，列表数据里必须带出代理地址（否则界面会显示「直连」）。
   //
   // 这里只验**数据层**：`profileRow()` 直接渲染 `p.proxy || '直连'`，
@@ -290,35 +429,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   );
   check('点「启动」后变成运行中', true);
 
-  // 更多菜单 → 取 CDP
-  const more = row.locator('button', { hasText: '⋯' }).first();
-  if (await more.count()) {
-    await more.click();
-    await page.waitForTimeout(400);
-    const cdpItem = page.locator('[data-act="cdp"], button', { hasText: 'CDP' }).first();
-    if (await cdpItem.count()) {
-      await cdpItem.click();
-      await page.waitForTimeout(1500);
-      const dl = await page.evaluate(() => [...document.querySelectorAll('dialog, .dialog')].map((d) => d.innerText).join('\n'));
-      check('CDP 弹窗含 connectOverCDP', dl.includes('connectOverCDP'), dl.slice(0, 200));
-      await page.keyboard.press('Escape');
-      await page.waitForTimeout(300);
-    }
-  }
+  // 等实际签发结果，避免把加载提示当成成功，也避免迟到的请求干扰下一步。
+  await row.locator('[data-act="cdp"]').click();
+  await page.locator('#dlg[open] #cdp-ttl').waitFor();
+  check('CDP 弹窗含 connectOverCDP', (await page.locator('#dlg-body').innerText()).includes('connectOverCDP'));
+  await page.keyboard.press('Escape');
+  await page.locator('#dlg').waitFor({state:'hidden'});
 
-  // 详情抽屉
-  await row.locator('button', { hasText: NAME }).first().click().catch(() => {});
-  await page.waitForTimeout(1200);
-  const drawerOpen = await page.evaluate(() => {
-    const d = document.querySelector('#drawer, .drawer');
-    return d ? d.classList.contains('open') || d.getAttribute('aria-modal') === 'true' : false;
-  });
-  check('点击环境打开详情抽屉', drawerOpen);
-  if (drawerOpen) {
-    await page.screenshot({ path: path.join(SHOT, 'zhiwen-ui-detail.png') });
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(400);
-  }
+  await row.locator('[data-act="detail"]').first().click();
+  await page.locator('#drawer.open #drawer-title').filter({hasText:NAME}).waitFor();
+  check('点击环境打开详情抽屉', (await page.locator('#drawer-body').innerText()).includes('指纹种子'));
+  await page.screenshot({ path: path.join(SHOT, 'zhiwen-ui-detail.png') });
+  await page.keyboard.press('Escape');
+  await page.locator('#drawer.open').waitFor({state:'hidden'});
 
   }   // ← 闭合上面 `if (!rowVisible) { ... } else {`
 

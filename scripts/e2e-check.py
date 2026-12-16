@@ -387,8 +387,8 @@ def main() -> int:
             check("响应头带文件名", bool(filename), filename)
             call("POST", f"/api/v1/profiles/{pid}/stop")
             call("DELETE", f"/api/v1/profiles/{pid}?purge=true")
-            r2 = call_raw("POST", f"/api/v1/profiles/import?password={quote(PW)}", content=r.content,
-                          headers={"Content-Type": "application/octet-stream"})
+            r2 = call_raw("POST", "/api/v1/profiles/import", content=r.content,
+                          headers={"Content-Type": "application/octet-stream", "X-ZW-Sync-Password": quote(PW, safe="")})
             try:
                 imp = r2.json()
             except Exception:
@@ -408,7 +408,7 @@ def main() -> int:
     else:
         st, ss = call("GET", "/api/v1/sync/state")
         check("同步中心连通", bool((ss.get("data") or {}).get("hub_ok")), str((ss.get("data") or {}).get("hub_error", ""))[:200])
-        st, df = call("GET", f"/api/v1/sync/{pid}/diff?password={quote(PW)}")
+        st, df = call("GET", f"/api/v1/sync/{pid}/diff")
         check("差异可查", st == 200 and "local_revision" in (df.get("data") or {}), str(df)[:300])
         st, push = call("POST", f"/api/v1/sync/{pid}/push", {"password": PW, "note": "自检"})
         check("推送", st == 200 and (push.get("data") or {}).get("revision"), str(push)[:300])

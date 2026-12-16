@@ -102,16 +102,16 @@ async def _lifespan(app: Any):
         # 先注册成设备：服务器上直接跑的 core 没有客户端帮它注册，
         # 不补这一步面板里根本看不到它（心跳会 403 DEVICE_UNKNOWN）。
         dev_id = getattr(s, "device_id", "") or ""
-        if s.hub_url and dev_id:
+        if s.hub_url and dev_id and not s.desktop_heartbeat:
             reg = shellagent.ensure_registered(s.hub_url, dev_id, s.hub_token)
             if reg.get("ok"):
-                logger.info("已在同步中心注册为设备 %s", dev_id[:24])
+                logger.info("已在同步中心完成设备注册")
             else:
                 logger.warning("设备注册失败（%s）：%s", reg.get("code", ""), reg.get("error", ""))
 
         # 无客户端时的独立心跳：否则注册后 3 分钟就被判离线，
         # 面板里一直是灰的，也没人上报 shell_enabled。
-        hb = shellagent.start_heartbeat(
+        hb = None if s.desktop_heartbeat else shellagent.start_heartbeat(
             hub_url=s.hub_url,
             device_id=dev_id,
             token=s.hub_token,
@@ -130,8 +130,8 @@ async def _lifespan(app: Any):
                 token=s.hub_token,
                 shell_enabled=bool(s.shell_enabled),
             )
-            if tc is not None:
-                logger.info("实时终端通道已启动（连 %s）", s.hub_url)
+            if tc is not None and s.shell_enabled:
+                logger.info("已请求建立实时终端连接")
         except Exception as exc:  # noqa: BLE001  终端坏了不能拖垮整个 core
             logger.error("实时终端通道启动失败：%s", exc)
 
@@ -142,7 +142,7 @@ async def _lifespan(app: Any):
             enabled=bool(s.shell_enabled),
         )
         if agent is not None:
-            logger.info("远程命令行已启用（设备可在客户端里关闭）")
+            logger.info("远程执行%s", "已启用" if s.shell_enabled else "已关闭")
         elif s.shell_enabled:
             logger.debug("跳过程序化远程命令行：没有 hub 地址或设备号")
     except Exception as exc:  # noqa: BLE001  命令行代理坏了不能拖垮整个服务

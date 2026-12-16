@@ -385,12 +385,11 @@ def blobs_meta(pid: str, rev: int) -> dict[str, Any]:
 
 @app.get("/v1/blobs/{pid}", dependencies=[Auth], summary="列出某环境的全部版本")
 def list_blobs(pid: str) -> dict[str, Any]:
-    revs = store().list_revisions(pid)
+    metas, highest = store().revision_history(pid)
     items = []
-    for r in revs:
-        m = store().get_meta(pid, r)
-        items.append({"revision": r, "size": m.size, "sha256": m.sha256, "key_fp": m.key_fp, "created_at": m.created_at})
-    return ok({"profile_id": pid, "revisions": items})
+    for m in metas:
+        items.append({"revision": m.revision, "size": m.size, "sha256": m.sha256, "key_fp": m.key_fp, "created_at": m.created_at})
+    return ok({"profile_id": pid, "revisions": items, "highest_occupied": highest})
 
 
 @app.delete("/v1/blobs/{pid}/{rev}", dependencies=[Auth], summary="删除某个版本")

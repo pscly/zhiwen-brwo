@@ -62,6 +62,14 @@ class Route:
     profile_id: str
     port: int
     name: str = ""
+    process_id: int | None = None
+
+    def owned(self) -> bool:
+        if self.process_id is None:
+            return True
+        from .services import engines, manager
+
+        return bool(engines.owner_for(self.port, manager.udd_path(self.profile_id), self.process_id))
 
 
 class Router:
@@ -71,7 +79,7 @@ class Router:
         self._routes: dict[str, Route] = {}
         self._conns: dict[str, int] = {}
 
-    def register(self, profile_id: str, port: int, name: str = "") -> None:
+    def register(self, profile_id: str, port: int, name: str = "", *, process_id: int | None = None) -> None:
         # `ZW_GATEWAY_ENABLED=false` 时**不登记路由**。
         # 这个开关以前只在配置里有定义、全项目没人读（设了等于没设）。
         # 语义：关掉之后 `/cdp/<id>` 一律 404，只能本机直连 127.0.0.1:<port> ——
@@ -81,7 +89,7 @@ class Router:
         if not get_settings().gateway_enabled:
             logger.info("网关已关闭（ZW_GATEWAY_ENABLED=false），不登记路由 profile=%s", profile_id)
             return
-        self._routes[profile_id] = Route(profile_id=profile_id, port=port, name=name)
+        self._routes[profile_id] = Route(profile_id=profile_id, port=port, name=name, process_id=process_id)
         logger.info("网关登记路由 profile=%s port=%s", profile_id, port)
 
     def unregister(self, profile_id: str) -> None:
@@ -193,7 +201,7 @@ async def proxy_http(
     method: str = "GET",
 ) -> tuple[int, bytes, dict[str, str]]:
     route = ROUTER.get(profile_id)
-    if route is None:
+    if route is None or not await asyncio.to_thread(route.owned) or ROUTER.get(profile_id) is not route:
         return (
             503,
             json.dumps(
@@ -205,7 +213,7 @@ async def proxy_http(
 
     url = f"http://127.0.0.1:{route.port}{path}"
     try:
-        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT, trust_env=False) as client:
             resp = await client.request(method, url)
     except httpx.HTTPError as exc:
         return (
@@ -229,7 +237,7 @@ async def proxy_http(
 # ── WebSocket 反向代理 ────────────────────────────────────
 async def proxy_ws(websocket: WebSocket, profile_id: str, path: str, limit: int) -> None:
     route = ROUTER.get(profile_id)
-    if route is None:
+    if route is None or not await asyncio.to_thread(route.owned) or ROUTER.get(profile_id) is not route:
         await websocket.close(code=1013, reason="route-not-found")
         return
 

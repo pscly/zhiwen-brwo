@@ -165,7 +165,8 @@ def test_audit_log_keeps_command_but_not_output(tmp_path, caplog):
     assert secret in r.stdout, "前提：密钥确实在输出里"
     joined = " ".join(rec.getMessage() for rec in caplog.records)
     assert secret not in joined, "日志里不该出现命令输出"
-    assert "cat" in joined, "但命令本身要留痕（审计需要）"
+    assert "cat" in joined, "已知程序名保留审计记录"
+    assert str(f) not in joined, "不能把命令参数或路径写进日志"
 
 
 def test_windows_chinese_command_switches_codepage(monkeypatch):

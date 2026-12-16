@@ -22,6 +22,14 @@ if [ -z "$TAG" ]; then
 fi
 [ -z "$TAG" ] && { echo "拿不到 release tag，请显式给一个（如 v0.7.49）"; exit 2; }
 
+# v0.8.42 起只发布 Windows x64，在任意开发机复核下载文件。成品实装由 Windows runner 独立完成。
+if [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] && \
+   (( BASH_REMATCH[1] > 0 || BASH_REMATCH[2] > 8 || (BASH_REMATCH[2] == 8 && BASH_REMATCH[3] >= 42) )); then
+  PYTHON="${PYTHON:-$ROOT/.venv/bin/python}"
+  [ -x "$PYTHON" ] || PYTHON=python3
+  exec "$PYTHON" scripts/verify-windows-release.py "$TAG"
+fi
+
 OS=$(uname -s); ARCH=$(uname -m)
 case "$OS" in
   Linux)  ASSET="zhiwen-client-Linux-x86_64" ;;

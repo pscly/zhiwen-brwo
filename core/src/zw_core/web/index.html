@@ -4,80 +4,39 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>知纹 · 机群控制台</title>
+<title>知纹 · 浏览器工作台</title>
 <style>
-/* ============================================================================
-   设计系统
-   方向：深色液态玻璃。近黑底 + 极淡的冷色辉光 + 1px 高光描边 + 多层柔和阴影。
-   刻意不用紫粉渐变：那会把"机群运维台"做得像模板落地页。
-   字号阶梯固定 11 / 12 / 13 / 15 / 20 / 26，间距一律 4 的倍数，圆角只有 14 / 9 两档，
-   这样界面里任何两个元素的关系都能一眼看出是"同一套"还是"套错了"。
-   ========================================================================== */
+/* 离线工作台共用系统字体，跟随 Windows 明暗模式。 */
 :root{
-  --bg:#08090b;
-  --bg-soft:#0c0e12;
-  --ink:#eef1f6;
-  --ink-2:#a3abb8;
-  --ink-3:#737b89;
-  --ink-4:#4d545f;
-
-  --line:rgba(255,255,255,.075);
-  --line-2:rgba(255,255,255,.12);
-  --line-3:rgba(255,255,255,.18);
-
-  --glass:rgba(24,27,33,.55);
-  --glass-lite:rgba(255,255,255,.045);
-  --glass-hover:rgba(255,255,255,.075);
-  --glass-sunk:rgba(0,0,0,.28);
-
-  --hi:inset 0 1px 0 rgba(255,255,255,.08);
-  --sh-1:0 1px 2px rgba(0,0,0,.35);
-  --sh-2:0 10px 30px -12px rgba(0,0,0,.65), 0 2px 8px -4px rgba(0,0,0,.5);
-  --sh-3:0 32px 80px -24px rgba(0,0,0,.8), 0 6px 20px -8px rgba(0,0,0,.6);
-
-  --accent:#5d9dff;
-  --accent-ink:#f2f7ff;
-  --accent-dk:#2f6fe0;
-  --ok:#3ddc97;
-  --warn:#f5b544;
-  --bad:#ff5f57;
-  --info:#8ab4ff;
-
-  --r-card:14px;
-  --r-ctrl:9px;
-  --r-pill:999px;
-
+  color-scheme:dark;
+  --bg:#0e1527; --bg-soft:#172138;
+  --ink:#f0f4ff; --ink-2:#c4cee2; --ink-3:#9baeca; --ink-4:#8294b3;
+  --line:#2b3854; --line-2:#3e4e6a; --line-3:#5d7396;
+  --glass:#172138; --glass-lite:#1e2b45; --glass-hover:#263855; --glass-sunk:#101a30;
+  --hi:inset 0 1px 0 #ffffff08;
+  --sh-1:0 1px 2px #0308161f; --sh-2:0 3px 12px #03081621;
+  --sh-3:0 18px 60px #050b1c80;
+  --accent:#96b4ff; --accent-ink:#fff; --accent-dk:#405bdd;
+  --ok:#50dfbd; --warn:#ffd07d; --bad:#ff948b; --info:#a5c3ff;
+  --r-card:14px; --r-ctrl:8px; --r-pill:999px;
   --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:20px; --s6:24px; --s8:32px;
-
-  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
-  --ui:-apple-system,BlinkMacSystemFont,"SF Pro SC","SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"Cascadia Mono",Consolas,ui-monospace,SFMono-Regular,Menlo,"Microsoft YaHei UI",monospace;
+  --ui:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
   --ease:cubic-bezier(.32,.72,0,1);
 }
-
 @media (prefers-color-scheme: light){
   :root{
-    --bg:#eceef2;
-    --bg-soft:#f4f5f8;
-    --ink:#14171c;
-    --ink-2:#4d5563;
-    --ink-3:#7a8290;
-    --ink-4:#a3aab6;
-    --line:rgba(12,18,28,.10);
-    --line-2:rgba(12,18,28,.16);
-    --line-3:rgba(12,18,28,.24);
-    --glass:rgba(255,255,255,.66);
-    --glass-lite:rgba(255,255,255,.55);
-    --glass-hover:rgba(12,18,28,.06);
-    --glass-sunk:rgba(12,18,28,.05);
-    --hi:inset 0 1px 0 rgba(255,255,255,.9);
-    --sh-1:0 1px 2px rgba(16,24,40,.08);
-    --sh-2:0 10px 30px -14px rgba(16,24,40,.28), 0 2px 6px -3px rgba(16,24,40,.12);
-    --sh-3:0 30px 70px -26px rgba(16,24,40,.35), 0 8px 20px -10px rgba(16,24,40,.18);
-    --accent:#2f6fe0;
-    --accent-ink:#ffffff;
+    color-scheme:light;
+    --bg:#f3f6fb; --bg-soft:#f8fafe;
+    --ink:#172544; --ink-2:#435675; --ink-3:#5d6e8b; --ink-4:#7385a2;
+    --line:#dfe6f0; --line-2:#c9d4e6; --line-3:#99acca;
+    --glass:#fff; --glass-lite:#f4f7fc; --glass-hover:#eaf0fd; --glass-sunk:#f7f9fd;
+    --hi:inset 0 1px 0 #fff; --sh-1:0 1px 2px #19356108;
+    --sh-2:0 3px 10px #19356108,0 1px 2px #19356104;
+    --sh-3:0 18px 60px #12255230; --accent:#3452c6;
+    --ok:#00765c; --warn:#975400; --bad:#c43139; --info:#3251c6;
   }
 }
-
 *{box-sizing:border-box}
 html,body{height:100%}
 body{
@@ -87,30 +46,6 @@ body{
   letter-spacing:.005em;
   overflow:hidden;
 }
-/* 背景氛围层：两团极淡冷光 + 竖向暗角。放 body::before 而不是主容器，
-   这样切换视图时它不会跟着重绘，避免"整页闪一下"。 */
-body::before{
-  content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
-  background:
-    radial-gradient(900px 520px at 14% -6%, rgba(93,157,255,.10), transparent 62%),
-    radial-gradient(760px 460px at 96% 8%, rgba(61,220,151,.055), transparent 60%),
-    radial-gradient(1000px 700px at 60% 118%, rgba(93,157,255,.05), transparent 65%),
-    linear-gradient(180deg, rgba(255,255,255,.018), transparent 30%);
-}
-/* 极细噪点：给玻璃面一点"物质感"，纯色背景看起来会假得像 PPT */
-body::after{
-  content:""; position:fixed; inset:0; pointer-events:none; z-index:1; opacity:.03;
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
-  mix-blend-mode:overlay;
-}
-@media (prefers-color-scheme: light){
-  body::after{opacity:.055; mix-blend-mode:multiply}
-  .sidebar{background:linear-gradient(180deg, rgba(255,255,255,.75), rgba(255,255,255,.35) 42%, rgba(255,255,255,.18))}
-  .topbar{background:linear-gradient(180deg, rgba(255,255,255,.7), rgba(255,255,255,.25))}
-}
-
-::selection{background:rgba(93,157,255,.32)}
-:focus-visible{outline:2px solid rgba(93,157,255,.55); outline-offset:2px}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.10); border-radius:99px; border:3px solid transparent; background-clip:content-box}
@@ -645,6 +580,148 @@ dialog.dlg[open]{animation:dpop .2s var(--ease)}
 .menu button[disabled]{opacity:.4; cursor:not-allowed}
 .menu .sep{height:1px; margin:4px 2px; background:var(--line)}
 .menu .mtitle{font-size:10px; letter-spacing:.08em;text-transform:uppercase;color:var(--ink-4);padding:4px 9px 3px}
+
+button:focus-visible,[tabindex]:focus-visible,a:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.btn{font-weight:550}
+.btn:hover:not(:disabled){background-color:var(--glass-hover)}
+.btn.primary,.btn.primary:hover:not(:disabled){background:var(--accent-dk);border-color:transparent;color:#fff;box-shadow:0 2px 4px #243ead22}
+.btn.primary:hover:not(:disabled){background:#3048c4}
+.btn.sm{min-height:32px;font-size:13px}
+.btn.xs{min-height:28px;padding:0 10px;font-size:12px}
+input.input,select.select,textarea.textarea{font-size:13px}
+input::placeholder,textarea::placeholder{opacity:1;color:var(--ink-3)}
+.tbl{font-variant-numeric:tabular-nums}
+.tbl thead th{background:var(--bg-soft);color:var(--ink-2);height:40px;font-size:12px}
+.tbl tbody td{font-size:13px;padding-block:12px}
+.table-wrap,.glass{background:var(--glass);backdrop-filter:none;-webkit-backdrop-filter:none}
+.card-title{font-size:15px;color:var(--ink);letter-spacing:0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+
+/* 固定工作区。窄窗口改为横排导航，常用操作始终可见。 */
+.app{height:100dvh;grid-template-columns:188px minmax(0,1fr)}
+.sidebar{background:#151f40;color:#f5f8ff;border:0;padding:22px 14px 16px;overflow:auto}
+.brand{gap:11px;align-items:center;padding:0 8px 23px}
+.brand-mark{height:34px;width:34px;border-radius:10px;display:grid;place-items:center;background:#4564dc;box-shadow:none}
+.brand-mark::before,.brand-mark::after{display:none}
+.brand-txt{gap:4px}
+.brand-txt b{font-size:18px;letter-spacing:2px}
+.brand-txt span{color:#b5c3e1;letter-spacing:.02em}
+.side-nav{gap:5px}
+.nav-item{min-height:43px;padding:0 13px;color:#c4d0ed;gap:12px;font-size:14px;font-weight:550}
+.nav-ico,.nav-ico svg{width:17px;height:17px}
+.nav-item:hover{color:white;background:#233258}
+.nav-item.active,.nav-item.active:hover{background:#293d72;box-shadow:inset 3px 0 0 #53e1bf;color:white;border-color:transparent}
+.nav-item.active .nav-ico{color:#65e6ca}
+.nav-badge,.nav-badge.hot{background:#ffffff14;border:none;padding:4px 7px;color:#e6ebff;font-size:11px}
+.side-foot{gap:10px;padding:16px 6px 0;border-top-color:#344469}
+.sf-row{color:#b5c3e1;gap:7px}
+.sf-row b{font-size:11px;color:#e3eaff}
+.sf-dot.ok{background:#53e1bf}
+.topbar{background:var(--glass);height:66px;backdrop-filter:none}
+.topbar-title{white-space:nowrap;font-weight:700}
+.topbar-sub{font-size:12px}
+.view-inner{padding-top:22px}
+.view-inner.overview{display:grid;gap:16px}
+.home-start{position:relative;isolation:isolate;overflow:hidden;display:flex;gap:18px;align-items:center;color:#fff;background:linear-gradient(108deg,#243970,#304f9a 75%,#226b83);padding:20px 26px;border-radius:16px}
+.home-start svg{position:absolute;z-index:-1;right:0;top:0;width:52%;height:100%;pointer-events:none}
+.home-start .intro{flex:1;min-width:0}
+.home-start .intro-label{display:flex;gap:8px;align-items:center;font-size:12px;font-weight:600;color:#9df5dd}
+.home-start .intro-label::before{content:"";height:7px;width:7px;background:#53e1bf;border-radius:50%}
+.home-start.attention .intro-label{color:#ffe4aa}
+.home-start.attention .intro-label::before{background:#ffd37b}
+.home-start h2{font-size:23px;margin:5px 0;line-height:1.5;font-weight:670;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.home-start p{margin:0;font-size:13px;color:#e0e9ff}
+.home-actions{display:flex;align-items:center;gap:10px}
+.home-actions .btn,.home-actions .btn:hover:not(:disabled){height:36px;background:#244280;color:white;border-color:#ffffff70;box-shadow:none}
+.home-actions .btn.main-act,.home-actions .btn.main-act:hover:not(:disabled){color:#103549;background:#70efd0;border-color:transparent;font-weight:650}
+.home-actions .btn:hover:not(:disabled){filter:brightness(1.12)}
+.home-actions .btn:focus-visible{outline-color:white}
+.overview .kpi-grid{grid-template-columns:repeat(4,minmax(0,1fr));margin:0;gap:14px}
+.overview .kpi{display:flex;flex-direction:column;align-items:start;gap:7px;background:var(--glass);padding:15px 18px;box-shadow:var(--sh-2)}
+.overview .kpi-label{font-size:13px;font-weight:550;letter-spacing:0;color:var(--ink-2);margin:0}
+.overview .kpi-val{font-variant-numeric:tabular-nums;font-size:25px;font-weight:670;line-height:1.25}
+.overview .kpi-val small{color:var(--ink-3);font-size:13px}
+.overview .kpi-caption{width:100%;font-size:12px;color:var(--ink-3)}
+.overview .grid-2{align-items:stretch;grid-template-columns:repeat(2,minmax(0,1fr))}
+.overview .card{min-width:0;padding:18px 20px}
+.overview .card-h{flex-wrap:wrap}
+.overview .kv{grid-template-columns:90px minmax(0,1fr);row-gap:10px}
+.overview .kv-k,.overview .kv-v{font-size:13px}
+.home-groups{display:flex;gap:8px;flex-wrap:wrap}
+.home-groups button{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.overview .ev{font:inherit;width:100%;color:inherit;border:0;border-top:1px solid var(--line);cursor:pointer;background:none;display:grid;grid-template-columns:82px minmax(0,1fr) 56px;text-align:left;align-items:center;gap:12px;border-radius:0;padding:11px 6px}
+.overview .ev:hover{background:var(--glass-lite)}
+.overview .ev-a,.overview .ev-res,.overview .ev-d{font:inherit;font-weight:580}
+.overview .ev-d{color:var(--ink-2);font-weight:400;margin-left:16px}
+.overview .ev-t{color:var(--ink-3);font-size:12px}
+.overview .ev-res{font-size:12px;text-align:right}
+.overview .ev-b{display:block;min-width:0;word-break:break-word}
+.overview .ev-list{max-height:none;overflow:visible}
+.overview .ev-details{display:block}
+.overview .ev-details .codeblock{display:block;margin-top:8px;white-space:pre-wrap}
+.toolbar,.drawer-f,.dlg-f,.sel-bar{flex-wrap:wrap}
+.toolbar .search{min-width:160px}
+.cell-main button{color:inherit;background:transparent;cursor:pointer;font:inherit;text-align:left;border:0;padding:0}
+.cell-main button:hover{color:var(--accent)}
+.empty .btn{margin-top:12px}
+@media(max-width:1100px){
+  .app{grid-template-columns:154px minmax(0,1fr)}
+  .sidebar{padding-inline:10px}
+  .topbar-sub{display:none}
+  .view-inner{padding:16px}
+  .overview .kpi{padding:13px}
+  .overview .kpi-val{font-size:21px}
+  .overview .card{padding:14px 16px}
+  .home-start{padding:18px 20px}
+}
+@media(max-width:860px){
+  .app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  .sidebar{padding:7px 12px;flex-direction:row;align-items:center}
+  .side-foot,.brand-txt,.nav-badge{display:none}
+  .brand{padding:0 6px 0 0}
+  .side-nav{flex:1;flex-direction:row;margin:0;gap:4px}
+  .nav-item{justify-content:center;padding:6px;gap:5px;white-space:nowrap;min-height:38px}
+  .topbar{height:56px;padding:0 14px}
+  .home-start{align-items:flex-start;flex-wrap:wrap}
+  .home-start .intro{min-width:min(330px,100%)}
+}
+@media(max-width:700px){
+  .overview .grid-2{grid-template-columns:minmax(0,1fr)}
+  .overview .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .side-nav{min-width:0;gap:1px}
+  .nav-item{padding:5px 2px;font-size:12px;min-width:0;flex-direction:column;gap:3px}
+  .nav-ico,.nav-ico svg{width:15px;height:15px}
+  .brand{display:none}
+  .view-inner{padding:12px 12px 60px}
+  .view-inner.overview{gap:12px}
+  .home-start{flex-direction:column;gap:14px;padding:16px}
+  .home-start .intro{width:100%}
+  .home-start h2{font-size:20px}
+  .home-start p{font-size:12px}
+  .home-actions{flex-wrap:wrap}
+  .topbar{gap:6px;padding:0 10px}
+  .topbar-title{font-size:16px}
+  .overview .ev{grid-template-columns:62px minmax(0,1fr) 34px;gap:8px}
+  .overview .ev-d{margin:4px 0 0;display:block}
+  .overview .kv{grid-template-columns:72px minmax(0,1fr)}
+  .drawer{width:100vw}
+  .toolbar .search{flex-basis:100%;width:100%}
+  .toolbar .search .input{width:100%}
+  .drawer-f,.drawer-h,.drawer-b{padding-inline:14px}
+  .toolbar .select{min-width:0;max-width:100%;flex:1}
+}
+@media(max-width:530px){
+  .conn{padding:0 6px;max-width:85px}
+  #btn-autorefresh{font-size:11px;padding-inline:4px}
+  #btn-quick-new{padding-inline:8px}
+  .overview .kpi-caption{font-size:11px}
+  .overview .kpi-val{font-size:20px}
+}
+@media(max-width:390px){.conn{display:none}}
+.sync-view .remote-tile{cursor:default;margin-top:6px;flex-wrap:wrap;gap:12px}
+.sync-view .remote-tile .mono{overflow-wrap:anywhere}
+.sync-view .toolbar #sync-q{max-width:360px}
+@media(max-width:680px){.sync-view .form-grid{grid-template-columns:minmax(0,1fr)}.sync-view .card-h{flex-wrap:wrap}.sync-view .card{padding:14px}}
 </style>
 </head>
 <body>
@@ -652,8 +729,8 @@ dialog.dlg[open]{animation:dpop .2s var(--ease)}
   <!-- 侧栏固定 188px：再宽就会把表格右端的操作列挤掉，用户明确要求窄 -->
   <aside class="sidebar">
     <div class="brand">
-      <div class="brand-mark"></div>
-      <div class="brand-txt"><b>知纹</b><span>机群控制台</span></div>
+      <div class="brand-mark"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="M8 9H23L9 23H22" fill="none" stroke="#fff" stroke-width="3.4" stroke-linejoin="round"/><path fill="#53e1bf" d="M21 21.3h3.5v3.4H21z"/></svg></div>
+      <div class="brand-txt"><b>知纹</b><span>浏览器工作台</span></div>
     </div>
     <nav class="side-nav" id="nav">
       <button class="nav-item" data-view="overview">
@@ -703,7 +780,7 @@ dialog.dlg[open]{animation:dpop .2s var(--ease)}
       <button class="btn sm icon" id="btn-refresh" title="刷新当前视图" aria-label="刷新">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.4 8a5.4 5.4 0 1 1-1.9-4.1" stroke-linecap="round"/><path d="M13.6 1.9v3.2h-3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
-      <button class="btn primary sm" id="btn-quick-new" data-tip="随时可用；⌘K 搜索，Esc 关弹层">＋ 新建环境</button>
+      <button class="btn primary sm" id="btn-quick-new" data-tip="Ctrl + K 搜索环境，Esc 关闭弹窗">＋ 新建环境</button>
     </header>
     <main class="view" id="view" tabindex="-1"></main>
   </div>
@@ -744,7 +821,7 @@ dialog.dlg[open]{animation:dpop .2s var(--ease)}
     <p>本机打开这个控制台是免密码的；从别的机器访问需要输入<b>这台电脑的机器码</b>。<br>
       机器码在客户端的「机器码」那一栏（形如 <span class="mono">zwd_…</span>），也可以问服务器控制台。</p>
     <form id="login-form" autocomplete="on" style="margin:0">
-      <input class="input" id="login-input" type="text" placeholder="粘贴机器码（zwd_...）" autocomplete="off" spellcheck="false">
+      <input class="input" id="login-input" type="password" aria-label="机器码或访问令牌" placeholder="粘贴机器码（zwd_...）" autocomplete="off" spellcheck="false">
       <button class="btn primary" id="login-btn" type="submit">进入控制台</button>
     </form>
     <div class="login-err" id="login-err"></div>
@@ -782,7 +859,7 @@ const S = {
   sel: new Set(),
   autorefresh: true,
   latency: null,
-  syncPw: '',            // 主密码的输入态；勾「记住」时才落 localStorage
+  syncPw: '',            // 只在当前页面内存中保留
   auditDraft: '',        // 审计筛选框的输入态（点「筛选」才生效）
   booted: false,
   detailId: '',
@@ -852,8 +929,8 @@ const stateLabel = (s) => STATE_LABEL[s] || s || '未知';
 // 状态排序权重：把"需要人管"的排前面，运维一眼就能看到该动手的那几个
 const STATE_ORDER = { failed: 0, crashed: 1, starting: 2, stopping: 3, running: 4, stopped: 5 };
 
-function stateChip(state) {
-  return `<span class="st ${escAttr(state)}"><i class="dot ${escAttr(state)}"></i>${esc(stateLabel(state))}</span>`;
+function stateChip(state, label) {
+  return `<span class="st ${escAttr(state)}"><i class="dot ${escAttr(state)}"></i>${esc(label || stateLabel(state))}</span>`;
 }
 /**
  * sync_state 的默认值就是 clean，所以"从没推送过"（revision=0）会被渲染成"同步一致"——
@@ -864,7 +941,7 @@ function syncChip(state, revision) {
   if (rev === 0 && (state === 'clean' || !state || state === 'unknown')) {
     return `<span class="badge">未同步</span>`;
   }
-  const map = { clean: ['同步一致', 'ok'], dirty: ['待推送', 'warn'], conflict: ['有冲突', 'bad'], unknown: ['未知', ''] };
+  const map = { clean: ['已同步', 'ok'], key_mismatch:['密码不符','bad'], dirty: ['待推送', 'warn'], conflict: ['有冲突', 'bad'], unknown: ['未知', ''] };
   const [label, k] = map[state] || [state || '未知', ''];
   return `<span class="badge ${k}">${esc(label)}</span>`;
 }
@@ -931,7 +1008,7 @@ function showLogin(msg) {
   }
   authPrompting = true;
 }
-function hideLogin() { $('#login').classList.remove('show'); authPrompting = false; }
+function hideLogin() { $('#login-input').value = ''; $('#login').classList.remove('show'); authPrompting = false; }
 
 /**
  * @param {string} method
@@ -941,7 +1018,7 @@ function hideLogin() { $('#login').classList.remove('show'); authPrompting = fal
  */
 async function api(method, path, body, opt) {
   opt = opt || {};
-  const headers = {};
+  const headers = {...(opt.headers || {})};
   if (body !== undefined && body !== null) headers['Content-Type'] = 'application/json';
   if (S.token) headers['Authorization'] = 'Bearer ' + S.token;
   const t0 = performance.now();
@@ -950,7 +1027,7 @@ async function api(method, path, body, opt) {
     resp = await fetch(path, { method, headers, body: body === undefined || body === null ? undefined : JSON.stringify(body), cache: 'no-store' });
   } catch (e) {
     S.latency = null;
-    throw new ZwError('NETWORK', '连不上 core 服务', '确认服务已在运行（bash scripts/run-dev.sh），并检查这个页面的地址与端口', 0, false);
+    throw new ZwError('NETWORK', '连不上 core 服务', '请打开知纹客户端，确认已连接后点击「打开控制台」。', 0, false);
   }
   S.latency = Math.round(performance.now() - t0);
   markConn(true);
@@ -1153,9 +1230,11 @@ function confirmDanger(cfg) {
     setTimeout(() => input.focus(), 50);
   } else { setTimeout(() => okBtn.focus(), 50); }
   okBtn.addEventListener('click', async () => {
+    if (okBtn.disabled) return;
+    okBtn.disabled = true;
     okBtn.classList.add('loading');
     try { await cfg.action(); closeDialog(); }
-    catch (e) { toastErr(e, cfg.title); okBtn.classList.remove('loading'); }
+    catch (e) { toastErr(e, cfg.title); okBtn.disabled = false; okBtn.classList.remove('loading'); }
   });
 }
 
@@ -1258,14 +1337,69 @@ function pendingCard(title, detail) {
    7 · 视图：总览
    ========================================================================== */
 const VIEW_META = {
-  overview: { title: '总览', sub: '机群健康度与最近动静' },
-  profiles: { title: '环境', sub: '每个环境是一套独立指纹 + cookie + 代理' },
+  overview: { title: '总览', sub: '本机状态与最近活动' },
+  profiles: { title: '环境', sub: '管理本机的浏览器窗口与独立数据' },
   data: { title: '数据', sub: 'cookie / localStorage / 页面操作' },
   extensions: { title: '扩展', sub: '中央扩展库与绑定关系' },
   proxies: { title: '代理', sub: '代理库与出口检测' },
   sync: { title: '同步', sub: '加密快照跨机搬运' },
   ops: { title: '运维', sub: '自检 / 清理 / 审计 / 令牌' },
 };
+
+const expandedEvents = new Set();
+const EVENT_NAMES = {
+  'profile.create':'新建环境', 'profile.update':'更新环境', 'profile.start':'启动浏览器', 'profile.stop':'停止浏览器',
+  'profile.delete':'删除环境', 'profile.export':'导出快照', 'profile.import':'从快照导入', 'profile.unlock':'解除占用',
+  'profile.lease_lost':'跨机占用已失效', 'profile.fingerprint_reset':'重置指纹', 'profile.proxy_assign':'切换环境代理',
+  'cookie.clear':'清空 Cookie', 'cookie.read':'读取 Cookie', 'cookie.write':'写入 Cookie', 'storage.write':'恢复站点数据',
+  'sync.pull':'拉取快照', 'sync.push':'推送快照', 'extension.install':'安装扩展', 'extension.delete':'移除扩展',
+  'pack.import':'导入扩展包', 'pack.apply':'应用扩展包', 'pack.delete':'删除扩展包', 'pack.set_default':'更新默认扩展包',
+  'proxy.create':'添加代理', 'proxy.delete':'删除代理', 'proxy.update':'更新代理', 'proxy.import':'导入代理',
+  'proxy.set_default':'切换默认代理', 'maintenance.reap_orphans':'检查残留进程', 'maintenance.trim':'清理缓存',
+};
+function homeStart(st, total, running, engineOk) {
+  const recent = S.profiles.filter(p => p.state === 'stopped' && !p.ephemeral)
+    .sort((a,b) => (b.last_start_at || b.created_at) - (a.last_start_at || a.created_at))[0];
+  const actions = {
+    new:'<button class="btn main-act" data-act="new-profile">新建环境</button>',
+    open:'<button class="btn" data-act="go-profiles">所有环境</button>',
+    sync:'<button class="btn" data-act="go-sync">从服务器拉取</button>',
+    ops:'<button class="btn main-act" data-act="go-ops">检查内核</button>',
+    import:'<button class="btn" data-act="import-file">导入快照</button>',
+  };
+  let label, title, note, buttons;
+  if (!st) {
+    label = '本机服务'; title = '暂时无法读取状态'; note = '请检查桌面端是否正在运行，再刷新此页。';
+    buttons = '<button class="btn main-act" data-act="retry-home">重新读取</button>';
+  } else if (!engineOk) {
+    label = '首次使用准备'; title = '浏览器内核尚未就绪'; note = '在运维页检查或下载内核。下载期间可以先创建环境。';
+    buttons = actions.ops + (total ? actions.open : actions.import);
+  } else if (running) {
+    label = '正在运行'; title = `${running} 个浏览器窗口已启动`;
+    note = '在环境列表切换分组、查看详情或停止窗口。';
+    buttons = '<button class="btn main-act" data-act="go-running">查看运行中</button>' + actions.open;
+  } else if (recent) {
+    label = recent.last_start_at ? '最近使用' : '最近创建'; title = recent.name;
+    note = [recent.group_name || '未分组', recent.last_start_at ? fmtAgo(recent.last_start_at) + '启动过' : '尚未启动',
+      recent.sync_enabled ? '已启用跨机同步' : '仅在本机使用'].join('  ·  ');
+    buttons = `<button class="btn main-act" data-act="start" data-id="${escAttr(recent.id)}" ${S.busy.has(recent.id) ? 'disabled' : ''}>${S.busy.has(recent.id) ? '启动中…' : '启动浏览器'}</button>` + actions.open;
+  } else if (total) {
+    label = '环境管理'; title = '查看环境状态'; note = '进入列表查看启动进度或处理异常。';
+    buttons = actions.open + actions.new;
+  } else {
+    label = '开始使用知纹'; title = '创建第一个浏览器环境';
+    note = '只需填写名称。每个环境单独保存登录状态、扩展与浏览记录。';
+    buttons = actions.new + (S.syncState?.hub_ok ? actions.sync : actions.import);
+  }
+  // 指纹弧线只作装饰，操作始终保留原生按钮。
+  const lines = Array.from({length:14}, (_,i) =>
+    `<path d="M${i*14} 160 Q${100+i*12} ${24-i*6} ${245+i*10} ${126-i*11} T${550+i*12} -60"/>`).join('');
+  return `<section class="home-start ${engineOk ? '' : 'attention'}" aria-label="快速操作">
+    <svg aria-hidden="true" viewBox="0 0 520 140" preserveAspectRatio="none" fill="none" stroke="#7feede" stroke-opacity=".18">${lines}</svg>
+    <div class="intro"><span class="intro-label">${label}</span><h2 title="${escAttr(title)}">${esc(title)}</h2><p>${esc(note)}</p></div>
+    <div class="home-actions">${buttons}</div>
+  </section>`;
+}
 
 function renderOverview() {
   const st = S.stats;
@@ -1278,20 +1412,15 @@ function renderOverview() {
   const groups = (st && st.groups) || S.groups || [];
 
   const kpis = [
-    { label: '环境总数', val: fmtNum(total), mono: true, sub: `${Object.keys(byState).length} 种状态` },
-    { label: '运行中', val: fmtNum(running), mono: true, tag: `/ ${esc(maxRun)}` },
-    { label: '端口占用', val: st && st.port_pool ? `${st.port_pool.used}` : '—', mono: true, tag: st && st.port_pool ? `共 ${st.port_pool.end - st.port_pool.start + 1}` : '' },
-    { label: '磁盘占用', val: st ? esc(st.disk_human || fmtBytes(st.disk_bytes)) : '—', mono: false },
-    { label: '内核', val: engineOk ? '就绪' : '缺失', mono: false, dotCls: engineOk ? 'running' : 'failed', tag: st && st.engine && st.engine.version ? esc(String(st.engine.version).replace('Chromium ', '')) : '' },
-    { label: 'CDP 活跃连接', val: `${tok.live}`, mono: true, tag: `/ ${tok.total}` },
+    ['本机环境', fmtNum(total), groups.length ? `${groups.length} 个分组` : '尚未分组'],
+    ['运行中', fmtNum(running), `最多 ${maxRun} 个 · 端口已用 ${st?.port_pool?.used ?? '—'}`],
+    ['浏览器内核', !st ? '待检查' : engineOk ? '就绪' : '缺失', st?.engine?.version || '在运维页检查内核'],
+    ['磁盘占用', fmtBytes(st?.disk_bytes), `CDP 活跃令牌 ${tok.live} / ${tok.total}`],
   ];
+  const kpiHtml = kpis.map(([label, val, caption], i) => `<div class="kpi">
+    <div class="kpi-label">${label}</div><div class="kpi-val">${i === 2 ? `<i class="dot ${engineOk ? 'running' : 'failed'}"></i>` : ''}${esc(val)}</div>
+    <div class="kpi-caption ellip" title="${escAttr(caption)}">${esc(caption)}</div></div>`).join('');
 
-  const kpiHtml = kpis.map((k) => `<div class="kpi">
-      <div class="kpi-val ${k.mono ? 'mono' : ''}">${k.dotCls ? `<i class="dot ${k.dotCls}" style="margin-right:2px"></i>` : ''}<span class="ellip" style="min-width:0">${k.val}</span>${k.tag ? `<small class="ellip">${k.tag}</small>` : ''}</div>
-      <div class="kpi-label">${esc(k.label)}${k.sub ? `<span class="muted">· ${esc(k.sub)}</span>` : ''}</div>
-    </div>`).join('');
-
-  // 分布条：宽度百分比按最大值归一，用 div 宽度画，不引图表库
   const stateColors = { running: 'var(--ok)', stopped: 'var(--ink-4)', starting: 'var(--warn)', stopping: 'var(--warn)', failed: 'var(--bad)', crashed: 'var(--bad)' };
   const stateKeys = Object.keys(byState).sort((a, b) => (STATE_ORDER[a] ?? 9) - (STATE_ORDER[b] ?? 9));
   const maxCount = Math.max(1, ...stateKeys.map((k) => byState[k]));
@@ -1303,63 +1432,53 @@ function renderOverview() {
     </div>`).join('') : '<div class="faint fs12">还没有环境</div>';
 
   const conn = S.syncState;
-  const remoteCount = S.syncRemote && Array.isArray(S.syncRemote.profiles) ? S.syncRemote.profiles.length : null;
-  const syncCard = `<div class="glass card">
+  const remoteCount = S.syncRemote?.profiles?.length;
+  const hubLabel = !conn ? '暂时无法读取' : !conn.hub_configured ? '未配置' : conn.hub_ok ? '已连接' : '连接失败';
+  const syncCard = `<section class="glass card">
     <div class="card-h"><h3 class="card-title">同步中心</h3><div class="grow"></div>
-      <button class="btn xs" data-act="sync-test">测连通</button>
-      <button class="btn xs" data-act="sync-push-all">全部推送</button></div>
-    ${conn === null ? `<div class="faint fs12">读取中…</div>` : `
+      <button class="btn xs ghost" data-act="sync-test">测试连接</button>
+      <button class="btn xs" data-act="go-sync">管理同步 ›</button></div>
     <div class="kv">
-      <span class="kv-k">地址</span><span class="kv-v mono">${esc(conn.hub_url || '未配置')}</span>
-      <span class="kv-k">状态</span><span class="kv-v">${conn.hub_configured
-        ? `<span class="st running"><i class="dot running"></i>已配置</span>`
-        : `<span class="st stopped"><i class="dot stopped"></i>未配置</span>`}</span>
-      <span class="kv-k">待推送</span><span class="kv-v mono">${esc((conn.profiles || []).filter((p) => p.state === 'dirty').length)}</span>
-      <span class="kv-k">远端环境</span><span class="kv-v mono">${remoteCount === null ? '<span class="faint">读取中…</span>' : esc(remoteCount)}</span>
-    </div>`}
-  </div>`;
-
-  const editorsHtml = (() => {
-    const g = groups.length ? groups : [];
-    if (!g.length) return `<div class="faint fs12">暂无分组。新建环境时填「分组」就会出现在这里。</div>`;
-    return `<div style="display:flex;flex-direction:column;gap:6px">${g.slice(0, 8).map((x) => `
-      <div class="tile" data-act="goto-group" data-group="${escAttr(x.name)}">
-        <span class="badge accent">${esc(x.name || '未分组')}</span>
-        <span class="meta">${x.running ? `<span style="color:var(--ok)">${x.running} 运行</span> · ` : ''}共 ${x.count} 个</span>
-        <span class="faint">›</span>
-      </div>`).join('')}</div>`;
-  })();
-
-  const evs = (S.events && S.events.events) || [];
-  const nameById = {};
-  for (const p of (S.events && S.events.profiles) || []) nameById[p.id] = p.name;
-  for (const p of S.profiles) nameById[p.id] = p.name;
-  const eventsHtml = evs.length ? evs.slice(0, 14).map((e) => `
-    <div class="ev" data-act="ev-toggle" data-ev="${escAttr(String(e.id))}">
-      <span class="ev-t">${fmtTime(e.ts)}</span>
+      <span class="kv-k">服务器</span><span class="kv-v mono">${esc(conn?.hub_url || '—')}</span>
+      <span class="kv-k">连接状态</span><span class="kv-v">${stateChip(conn?.hub_ok ? 'running' : conn?.hub_configured ? 'failed' : 'stopped',hubLabel)}</span>
+      <span class="kv-k">本机待推送</span><span class="kv-v">${conn ? (conn.profiles || []).filter(p => p.enabled && p.state === 'dirty').length + ' 个' : '—'}</span>
+      <span class="kv-k">远端环境</span><span class="kv-v">${remoteCount == null ? '暂不可用' : remoteCount + ' 个'}</span>
+    </div>
+  </section>`;
+  const editorsHtml = groups.length ? `<div class="home-groups">${groups.slice(0,8).map(g =>
+    `<button class="btn xs" data-act="goto-group" data-group="${escAttr(g.name)}" title="${escAttr(g.name || '未分组')}"><span class="ellip">${esc(g.name || '未分组')}</span> ${fmtNum(g.count)}</button>`).join('')}</div>` :
+    '<div class="faint fs12">创建环境时可以按用途设置分组。</div>';
+  const evs = S.events?.events || [];
+  const nameById = new Map([...(S.events?.profiles || []), ...S.profiles].map(p => [p.id,p.name]));
+  const eventsHtml = evs.length ? evs.slice(0, 14).map(e => {
+    const expanded = expandedEvents.has(String(e.id));
+    const subject = nameById.get(e.profile_id) || e.detail?.name || (e.profile_id ? '已移除的环境' : '本机');
+    return `<button class="ev" data-act="ev-toggle" data-ev="${escAttr(e.id)}" aria-expanded="${expanded}">
+      <span class="ev-t" title="${fmtTime(e.ts,true)}">${fmtTime(e.ts)}</span>
       <span class="ev-b">
-        <span class="ev-a">${esc(e.action)}</span>
-        <div class="ev-d">${esc(nameById[e.profile_id] || e.profile_id || '—')}${e.detail ? ' · ' + esc(jsonBrief(e.detail, 96)) : ''}${e.error ? ' · ' + esc(trunc(e.error, 80)) : ''}</div>
-        <div class="ev-details hidden" data-ev-detail="${escAttr(String(e.id))}"><pre class="codeblock" style="margin-top:5px">${esc(jsonPretty(e.detail || {}))}${e.error ? '\n\n错误：' + esc(e.error) : ''}</pre></div>
+        <span class="ev-a">${esc(EVENT_NAMES[e.action] || '其他操作')}</span>
+        <span class="ev-d">${esc(subject)}${e.error ? ' · ' + esc(trunc(e.error, 72)) : ''}</span>
+        <span class="ev-details ${expanded ? '' : 'hidden'}" data-ev-detail="${escAttr(e.id)}"><span class="codeblock">${esc(e.action)}\n${esc(jsonPretty(e.detail || {}))}${e.error ? '\n' + esc(e.error) : ''}</span></span>
       </span>
-      <span class="ev-res" style="color:${e.result === 'ok' ? 'var(--ok)' : 'var(--bad)'}">${esc(e.result || '—')}</span>
-    </div>`).join('') : `<div class="faint fs12" style="padding:8px 0">还没有事件记录。</div>`;
-
-  return `<div class="view-inner view-enter">
+      <span class="ev-res" style="color:var(--${e.result === 'ok' ? 'ok' : 'bad'})">${e.result === 'ok' ? '成功' : '失败'}</span>
+    </button>`;
+  }).join('') : '<div class="faint fs12">操作记录会显示在这里。</div>';
+  return `<div class="view-inner view-enter overview">
+    ${homeStart(st, total, running, engineOk)}
     <div class="kpi-grid">${kpiHtml}</div>
-    <div class="grid-2 mb4">
-      <div class="glass card">
-        <div class="card-h"><h3 class="card-title">状态分布</h3></div>
+    <div class="grid-2">
+      <section class="glass card">
+        <div class="card-h"><h3 class="card-title">环境分布</h3><div class="grow"></div><button class="btn xs ghost" data-act="go-profiles">查看全部 ›</button></div>
         <div class="bars">${barsHtml}</div>
-        <div class="sect-h" style="margin-top:20px">分组</div>
+        <div class="sect-h" style="margin-top:20px">按分组查看</div>
         ${editorsHtml}
-      </div>
+      </section>
       ${syncCard}
     </div>
-    <div class="glass card">
-      <div class="card-h"><h3 class="card-title">最近事件</h3><div class="grow"></div><span class="faint fs11">最近 14 条 · 点击展开详情</span></div>
+    <section class="glass card">
+      <div class="card-h"><h3 class="card-title">最近活动</h3><div class="grow"></div><span class="faint fs12">点击记录查看详情</span></div>
       <div class="ev-list">${eventsHtml}</div>
-    </div>
+    </section>
   </div>`;
 }
 
@@ -1371,7 +1490,7 @@ function visibleProfiles() {
   const kw = q.trim().toLowerCase();
   return S.profiles.filter((p) => {
     if (state && p.state !== state) return false;
-    if (group && (p.group_name || '') !== group) return false;
+    if (group && (p.group_name || '__ungrouped__') !== group) return false;
     if (!kw) return true;
     return [p.name, p.id, p.note, p.group_name, (p.tags || []).join(' '), p.proxy, p.fp_seed]
       .some((v) => v !== null && v !== undefined && String(v).toLowerCase().includes(kw));
@@ -1403,7 +1522,7 @@ function profileRow(p) {
   return `<tr data-row-id="${escAttr(p.id)}" class="${checked ? 'sel' : ''}">
     <td class="col-ck"><label class="check"><input type="checkbox" data-act="row-check" data-id="${escAttr(p.id)}" ${checked ? 'checked' : ''}></label></td>
     <td>
-      <div class="cell-main"><span class="ellip" data-act="detail" data-id="${escAttr(p.id)}" style="cursor:pointer" title="查看详情">${esc(p.name)}</span></div>
+      <div class="cell-main"><button class="ellip" data-act="detail" data-id="${escAttr(p.id)}" title="查看详情">${esc(p.name)}</button></div>
       <div class="cell-sub">
         ${groupBadge}${tags}${moreTags}
         ${p.note ? `<span class="faint ellip" style="max-width:220px">${esc(p.note)}</span>` : ''}
@@ -1435,25 +1554,26 @@ function renderProfiles() {
 
   const stateOpts = ['', 'running', 'stopped', 'starting', 'stopping', 'failed', 'crashed']
     .map((s) => `<option value="${s}" ${S.filters.state === s ? 'selected' : ''}>${s ? esc(stateLabel(s)) : '全部状态'}</option>`).join('');
-  const groupOpts = ['', ...allGroups].map((g) => `<option value="${escAttr(g)}" ${S.filters.group === g ? 'selected' : ''}>${g ? esc(g) : '全部分组'}</option>`).join('');
+  const groupOpts = ['', '__ungrouped__', ...allGroups].map((g) => `<option value="${escAttr(g)}" ${S.filters.group === g ? 'selected' : ''}>${g === '__ungrouped__' ? '未分组' : g ? esc(g) : '全部分组'}</option>`).join('');
 
   const tableBody = rows.length ? rows.map(profileRow).join('') : `<tr><td colspan="8"><div class="empty">
       <div class="e-ico">◍</div>
       <b>${S.profiles.length ? '没有匹配的环境' : '还没有任何环境'}</b>
-      ${S.profiles.length ? '把搜索词或筛选条件放宽一点。' : '点右上角「新建环境」，或者用 CLI：<span class="mono">zw profile create --name xxx</span>'}
+      ${S.profiles.length ? '<button class="btn sm" data-act="reset-filters">清除筛选</button>' : '<button class="btn sm primary" data-act="new-profile">创建第一个环境</button>'}
     </div></td></tr>`;
 
   return `<div class="view-inner view-enter">
     <div class="toolbar">
       <div class="search">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.4"/><path d="M10.4 10.4L14 14" stroke-linecap="round"/></svg>
-        <input class="input" id="f-q" placeholder="搜索名称 / 备注 / 种子" value="${escAttr(S.filters.q)}" autocomplete="off">
+        <input class="input" id="f-q" type="search" aria-label="搜索环境" placeholder="搜索名称、分组、备注或种子" value="${escAttr(S.filters.q)}" autocomplete="off">
       </div>
-      <select class="select" id="f-state">${stateOpts}</select>
-      <select class="select" id="filter-group">${groupOpts}</select>
+      <select class="select" id="f-state" aria-label="按状态筛选">${stateOpts}</select>
+      <select class="select" id="filter-group" aria-label="按分组筛选">${groupOpts}</select>
       <div class="grow"></div>
-      <span class="faint fs11" id="p-count">${rows.length} / ${S.profiles.length}</span>
-      <button class="btn sm" data-act="op" data-op="reap" data-tip="换机或崩溃后可能残留浏览器进程，这里先扫出来">清理孤儿</button>
+      <button class="btn sm" data-act="import-file">导入快照</button>
+      <span class="faint fs11" id="p-count" role="status">${rows.length} / ${S.profiles.length}</span>
+      <button class="btn sm" data-act="op" data-op="reap" data-tip="换机或崩溃后可能残留浏览器进程，这里先扫出来">检查残留进程</button>
     </div>
 
     <div class="table-wrap">
@@ -1780,10 +1900,14 @@ async function openProfileDetail(idOrName) {
     footer: `<div class="grow"></div><button class="btn sm" data-act="drawer-close">关闭</button>`,
     wide: true,
   });
+  // 关闭或切换抽屉后，迟到的请求不能盖掉用户正在填写的新表单。
+  const placeholder = $('#drawer-body').firstElementChild;
+  const current = () => placeholder.isConnected && $('#drawer').classList.contains('open');
   let full;
   try {
     full = await api('GET', `/api/v1/profiles/${encodeURIComponent(ref)}`);
   } catch (e) {
+    if (!current()) return;
     openDrawer({
       title: '环境详情',
       body: `<div class="notice bad"><span class="nic">⛔</span><div>${esc(e.message)}${e.hint ? `<div class="faint mt1">${esc(e.hint)}</div>` : ''}</div></div>`,
@@ -1791,7 +1915,7 @@ async function openProfileDetail(idOrName) {
     });
     return;
   }
-  renderProfileDetail(full);
+  if (current()) renderProfileDetail(full);
 }
 
 function renderProfileDetail(p) {
@@ -1974,10 +2098,13 @@ async function openCdpDialog(idOrName) {
     footer: `<div class="grow"></div><button class="btn sm" data-act="dlg-close">关闭</button>`,
     wide: true,
   });
+  const placeholder = $('#dlg-body').firstElementChild;
+  const current = () => placeholder.isConnected && $('#dlg').open;
   let info;
   try {
     info = await api('GET', `/api/v1/profiles/${encodeURIComponent(idOrName)}/cdp`);
   } catch (e) {
+    if (!current()) return;
     openDialog({
       title: 'CDP 连接',
       sub: '签发失败',
@@ -1990,6 +2117,7 @@ async function openCdpDialog(idOrName) {
     });
     return;
   }
+  if (!current()) return;
   const expiresAt = Date.now() / 1000 + (info.token_ttl || 0);
   const block = (label, text) => `<div class="field mb3">
       <label>${esc(label)} <button class="btn xs ghost" data-act="copy" data-copy="${escAttr(text)}" style="margin-left:auto">复制</button></label>
@@ -2023,7 +2151,7 @@ async function openCdpDialog(idOrName) {
   // 倒计时；弹窗关掉就自己停，避免残留定时器在后台空转
   const ttlEl = $('#cdp-ttl');
   const timer = setInterval(() => {
-    if (!ttlEl || !ttlEl.isConnected) { clearInterval(timer); return; }
+    if (!ttlEl || !ttlEl.isConnected || !$('#dlg').open) { clearInterval(timer); return; }
     const left = Math.round(expiresAt - Date.now() / 1000);
     ttlEl.textContent = left > 0 ? String(left) : '0';
     if (left <= 0) {
@@ -2285,7 +2413,8 @@ function openCookieImport() {
             { detail: r.failures && r.failures.length ? jsonBrief(r.failures, 300) : '' });
           closeDialog();
           await dataReadCookies();
-        } catch (e) { toastErr(e, '导入失败'); btn.classList.remove('loading'); }
+        } catch (e) { toastErr(e, '导入失败'); }
+        finally { btn.disabled = false; btn.classList.remove('loading'); }
       });
     },
   });
@@ -2780,140 +2909,178 @@ function proxyForm(proxy) {
 /* ============================================================================
    15 · 视图：同步
    ========================================================================== */
+const syncTasks = new Set();
+function snapshotHeaders(password) {
+  return password ? {'X-ZW-Sync-Password':encodeURIComponent(password)} : {};
+}
 function renderSync() {
   const st = S.syncState;
-  const remote = S.syncRemote;
-  if (st === null) {
-    return `<div class="view-inner view-enter">${pendingCard('同步中心', 'GET /api/v1/sync/state 尚未返回有效数据')}</div>`;
-  }
-  // 输入框优先用内存里的草稿，其次才是「记住」过的值；这样轮询重画不会吞掉刚输入的内容
-  const pw = S.syncPw || localStorage.getItem('zw_sync_pw') || '';
-  const items = st.profiles || [];
-  const nameOf = {};
-  for (const p of S.profiles) nameOf[p.id] = p.name;
-
-  const rows = items.length ? items.map((x) => {
-    const remoteRow = ((remote && remote.profiles) || []).find((r) => r.profile_id === x.profile_id);
-    const remoteRev = remoteRow ? (remoteRow.latest_revision ?? remoteRow.revisions ?? null) : null;
-    const same = remoteRev !== null && remoteRev === x.revision;
+  if (!st) return `<div class="view-inner"><div class="glass card">未能读取同步状态，请确认客户端正在运行。 <button class="btn sm" data-act="sync-remote-refresh">重试</button></div></div>`;
+  const ready = !!st.hub_ok && !!S.syncRemote;
+  const items = (st.profiles || []).filter(p => p.enabled);
+  const local = new Map(S.profiles.map(p => [p.id,p]));
+  const rowsById = new Map((S.syncRemote?.profiles || []).map(r => [r.profile_id,r]));
+  const match = (...values) => values.join(' ').toLowerCase().includes((S.syncQuery || '').trim().toLowerCase());
+  const shown = items.filter(p => match(p.name,p.profile_id));
+  const syncing = syncTasks.has('*');
+  const rows = shown.map(x => {
+    const id = x.profile_id, remote = rowsById.get(id);
+    const rev = remote?.latest_revision;
+    const different = rev && rev !== x.revision;
+    const busy = syncing || syncTasks.has(id);
+    const status = !ready ? '<span class="badge">待连接</span>' : !rev ? '<span class="badge">未发布</span>' :
+      different ? '<span class="badge warn">版本不同</span>' : syncChip(x.state, x.revision);
     return `<tr>
-      <td><div class="cell-main">${esc(x.name || nameOf[x.profile_id] || '—')}</div><div class="cell-sub mono">${esc((x.profile_id || '').slice(0, 12))}</div></td>
-      <td class="mono">${esc(x.revision ?? 0)}</td>
-      <td class="mono">${remoteRev === null ? '<span class="muted">—</span>' : esc(remoteRev)}</td>
-      <td>${remoteRev === null ? '<span class="badge">未推送</span>' : same ? '<span class="badge ok">一致</span>' : '<span class="badge warn">有差异</span>'}</td>
-      <td>${syncChip(x.state, x.revision)}</td>
-      <td class="mono faint">${esc(x.key_fp || '—')}</td>
+      <td><div class="cell-main">${esc(x.name)}</div><div class="cell-sub mono">${esc(id)}</div></td>
+      <td class="mono">${x.revision ? 'v' + fmtNum(x.revision) : '—'}</td>
+      <td class="mono">${rev ? 'v' + fmtNum(rev) : '—'}</td>
+      <td>${busy ? '<span class="badge">处理中…</span>' : status}</td>
       <td><div class="acts">
-        <button class="btn xs" data-act="sync-push" data-id="${escAttr(x.profile_id)}">推送</button>
-        <button class="btn xs" data-act="sync-pull" data-id="${escAttr(x.profile_id)}">拉取</button>
-        <button class="btn xs ghost" data-act="sync-diff" data-id="${escAttr(x.profile_id)}">差异</button>
-        <button class="btn xs ghost" data-act="sync-history" data-id="${escAttr(x.profile_id)}">历史</button>
+        <button class="btn xs" data-act="sync-push" data-id="${escAttr(id)}" ${!ready || busy || different ? 'disabled' : ''} title="${different ? '请先导出本地改动，再核对远端版本' : '加密后上传'}">推送</button>
+        <button class="btn xs" data-act="sync-pull" data-id="${escAttr(id)}" ${!ready || !rev || busy ? 'disabled' : ''}>拉取</button>
+        <button class="btn xs ghost" data-act="sync-diff" data-id="${escAttr(id)}">差异</button>
+        <button class="btn xs ghost" data-act="sync-history" data-id="${escAttr(id)}">历史</button>
+        <button class="btn xs ghost" data-act="export" data-id="${escAttr(id)}">导出</button>
       </div></td>
     </tr>`;
-  }).join('') : `<tr><td colspan="7"><div class="empty"><b>没有可同步的环境</b>同步只处理 sync_enabled=true 的环境。</div></td></tr>`;
-
-  const remoteRows = remote === null ? `<div class="faint fs12">读取中…</div>`
-    : (remote.profiles || []).length ? (remote.profiles || []).map((r) => {
-      const local = items.find((x) => x.profile_id === r.profile_id);
-      return `<div class="tile" style="cursor:default">
-        <span class="badge mono">${esc((r.profile_id || '').slice(0, 12))}</span>
-        <span style="min-width:0"><div class="ellip">${esc(local ? local.name : '（本机没有）')}</div>
-          <div class="meta mono">rev ${esc(r.latest_revision ?? r.revisions ?? '—')} · ${fmtBytes(r.latest_size)} · ${fmtAgo(r.updated_at)} · fp ${esc(r.key_fp || '—')}</div></span>
-        <button class="btn xs" data-act="sync-import" data-id="${escAttr(r.profile_id)}">${local ? '拉取' : '拉取并导入'}</button>
+  }).join('');
+  const remote = [...rowsById.values()].filter(r => match(r.profile_id,local.get(r.profile_id)?.name))
+    .sort((a,b) => (b.updated_at || 0) - (a.updated_at || 0));
+  const size = 15, pages = Math.max(1,Math.ceil(remote.length/size));
+  const page = S.syncPage = Math.max(0, Math.min(S.syncPage || 0, pages-1));
+  const tiles = remote.slice(page*size,(page+1)*size).map(r => {
+    const id = r.profile_id, p = local.get(id);
+    const locked = !p && r.lease?.alive;
+    const disabled = !ready || !r.latest_revision || syncing || syncTasks.has(id) || locked || (p && !p.sync_enabled);
+    return `<div class="tile remote-tile">
+        <span class="badge ${p ? 'ok' : ''}">${p ? '已在本机' : '仅远端'}</span>
+        <div style="min-width:0;flex:1">
+          ${p ? `<b>${esc(p.name)}</b> ` : ''}<span class="mono">${esc(id)}</span>
+          <div class="meta">${r.latest_revision ? 'v' + fmtNum(r.latest_revision) + ' · ' + fmtBytes(r.latest_size) + ' · ' + fmtAgo(r.updated_at) : '尚未发布'}</div>
+        </div>
+        <button class="btn xs" data-act="sync-import" data-id="${escAttr(id)}" ${disabled ? 'disabled' : ''}>${locked ? '其他设备占用' : p && !p.sync_enabled ? '未启用同步' : syncTasks.has(id) ? '拉取中…' : p ? '拉取' : '拉取并导入'}</button>
       </div>`;
-    }).join('') : '<div class="faint fs12">远端索引是空的。</div>';
-
-  return `<div class="view-inner view-enter">
-    <div class="glass card mb4">
-      <div class="card-h"><h3 class="card-title">同步中心</h3><div class="grow"></div>
-        <span class="badge ${st.hub_configured ? 'ok' : 'bad'}">${st.hub_configured ? '已配置' : '未配置'}</span>
-        <button class="btn xs" data-act="sync-push-all">全部推送</button>
+  }).join('');
+  const hasLegacy = !!localStorage.getItem('zw_sync_pw');
+  const reason = !st.hub_configured ? '请在桌面端连接服务器，再回到这里刷新。' :
+    !st.hub_ok ? '连接失败。请检查服务器地址及家庭网络，恢复后点「刷新」。' :
+    !ready ? '服务器可连接，但无法读取远端列表。请在服务器面板确认这台设备已获允许。' : '';
+  return `<div class="view-inner view-enter sync-view">
+    <section class="glass card mb4">
+      <div class="card-h"><h3 class="card-title">同步中心</h3>
+        <span class="badge ${ready ? 'ok' : 'warn'}">${ready ? '已连接' : st.hub_configured ? '待检查' : '未配置'}</span>
+        <div class="grow"></div>
+        <button class="btn xs" data-act="sync-remote-refresh">刷新</button>
+        <button class="btn xs" data-act="sync-push-all" ${!ready || !items.length || syncTasks.size ? 'disabled' : ''}>${syncing ? '正在推送…' : '全部推送'}</button>
       </div>
-      <div class="kv mb4">
-        <span class="kv-k">hub 地址</span><span class="kv-v mono">${esc(st.hub_url || '未配置')}</span>
-        <span class="kv-k">本机节点</span><span class="kv-v mono">${esc((S.meta && S.meta.node_id) || '—')}</span>
-        <span class="kv-k">待推送</span><span class="kv-v mono">${esc(items.filter((x) => x.state === 'dirty').length)}</span>
-      </div>
+      ${reason ? `<div class="notice mb3">${reason}</div>` : ''}
       <div class="form-grid">
-        ${field('主密码', `<input class="input mono" type="password" id="sync-pw" value="${escAttr(pw)}" placeholder="ZW_SYNC_PASSWORD" autocomplete="new-password">`,
-          '用于加密快照。口令错了密钥指纹对不上，后端会在落盘前中止——这是硬约束，不是警告。')}
-        <div class="field"><label>记住主密码</label>
-          <div style="padding-top:6px">
-            <label class="switch"><input type="checkbox" id="sync-remember" ${pw ? 'checked' : ''}> 保存在本机 localStorage</label>
-            <div class="hint mt2">默认不记住。勾上会明文存在 <span class="mono">zw_sync_pw</span> 里，共用电脑上请勿勾选。</div>
-          </div>
+        <div class="field"><label>同步服务器</label><b class="mono" style="overflow-wrap:anywhere">${esc(st.hub_url || '未配置')}</b>
+          <div class="hint mt2">${items.filter(p => p.state === 'dirty').length} 个待推送 · ${rowsById.size} 个远端环境</div>
+        </div>
+        <div class="field"><label for="sync-pw">主密码</label><div class="row">
+          <input class="input" type="password" id="sync-pw" placeholder="使用导出或推送时的主密码" autocomplete="new-password">
+          <button class="btn sm" data-act="clear-password">清空</button></div>
+          <div class="hint mt2">仅在当前页面暂存。换电脑恢复时需要相同的主密码。</div>
         </div>
       </div>
+      ${hasLegacy ? '<div class="notice mt3"><div>旧版本曾在此浏览器保存主密码。确认已另行保管后，可移除旧记录。 <button class="btn xs" data-act="legacy-use">本页使用</button> <button class="btn xs danger" data-act="legacy-clear">移除旧记录</button></div></div>' : ''}
+    </section>
+    <div class="toolbar">
+      <input id="sync-q" type="search" class="input" aria-label="搜索本机和远端环境" placeholder="按环境名或编号搜索" value="${escAttr(S.syncQuery || '')}">
+      <button class="btn sm" data-act="import-file">从文件导入</button>
     </div>
-
-    <div class="glass card mb4">
-      <div class="card-h"><h3 class="card-title">本机环境</h3><div class="grow"></div><span class="faint fs11">${items.length} 个启用同步</span></div>
-      <div class="table-wrap">
-        <table class="tbl"><thead><tr>
-          <th style="min-width:200px">环境</th><th style="width:80px">本地版本</th><th style="width:80px">远端版本</th>
-          <th style="width:90px">一致性</th><th style="width:96px">状态</th><th style="width:150px">口令指纹</th><th style="width:280px;text-align:right">操作</th>
-        </tr></thead><tbody>${rows}</tbody></table>
+    <section class="glass card mb4">
+      <div class="card-h"><h3 class="card-title">本机环境</h3><span class="faint fs12">${shown.length} / ${items.length}</span></div>
+      ${rows ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>环境</th><th>本机版本</th><th>远端版本</th>
+        <th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody>${rows}</tbody></table></div>` :
+        `<div class="faint">${items.length ? '没有匹配的本机环境。' : '暂无启用同步的本机环境。可在下方拉取，或新建环境后推送。'}</div>`}
+    </section>
+    <section class="glass card">
+      <div class="card-h"><h3 class="card-title">远端环境</h3><span class="faint fs12">${remote.length} 个</span><div class="grow"></div>
+        ${pages > 1 ? `<button class="btn xs" data-act="sync-prev" ${page ? '' : 'disabled'}>上一页</button><span class="fs12">${page+1} / ${pages}</span><button class="btn xs" data-act="sync-next" ${page+1 >= pages ? 'disabled' : ''}>下一页</button>` : ''}
       </div>
-    </div>
-
-    <div class="glass card">
-      <div class="card-h"><h3 class="card-title">远端索引</h3><div class="grow"></div>
-        <button class="btn xs" data-act="sync-remote-refresh">刷新</button></div>
-      <div style="display:flex;flex-direction:column;gap:5px">${remoteRows}</div>
-    </div>
+      <div class="faint fs12 mb3">环境名已加密。首次拉取时，可复制原电脑「同步」页的环境编号，在这里查找。</div>
+      ${tiles || `<div class="faint">${!ready ? '等待服务器连接。' : rowsById.size ? '没有匹配的远端环境。' : '服务器还没有快照。请先从原电脑推送。'}</div>`}
+    </section>
   </div>`;
 }
 
 async function syncPassword() {
-  // 顺序：状态树里的草稿 → 输入框 → 「记住」过的值。状态树优先，因为在别的视图里
-  // 触发同步动作时输入框根本不存在于 DOM，只有状态树还留着用户填过的口令。
-  let pw = S.syncPw || ($('#sync-pw') || {}).value || localStorage.getItem('zw_sync_pw') || '';
-  const remember = ($('#sync-remember') || {}).checked;
-  if (remember && pw) localStorage.setItem('zw_sync_pw', pw);
-  if (!remember) localStorage.removeItem('zw_sync_pw');
-  if (!pw) {
-    toast('需要主密码', 'err', { hint: '在「同步中心」卡片里填 ZW_SYNC_PASSWORD。它用来派生加解密密钥，服务端不保存明文。' });
-    return null;
-  }
-  return pw;
+  if (S.syncPw) return S.syncPw;
+  const typed = await askText({title:'输入主密码',label:'主密码',password:true,
+    hint:'快照在本机加密和解密。请妥善保管主密码，关闭或刷新页面后需要重新输入。',okLabel:'继续'});
+  if (typed === null) return null;
+  if (!typed) { toast('请输入主密码','pending'); return null; }
+  S.syncPw = typed;
+  if ($('#sync-pw')) $('#sync-pw').value = typed;
+  return typed;
 }
 
-async function syncAction(kind, id) {
+async function runSyncTask(id, work) {
+  if (syncTasks.has(id) || syncTasks.has('*') || (id === '*' && syncTasks.size)) return;
+  syncTasks.add(id);
+  if (S.view === 'sync') renderView({soft:true});
+  try {
+    await work();
+  } catch (e) {
+    if (e.code === 'KEY_FINGERPRINT_MISMATCH') S.syncPw = '';
+    toastErr(e, '同步未完成');
+  } finally {
+    syncTasks.delete(id);
+    await refreshView({quiet:true,force:true});
+  }
+}
+
+async function syncAction(kind, id, revision) {
   const pw = await syncPassword();
   if (!pw) return;
-  try {
-    if (kind === 'push') {
-      const r = await api('POST', `/api/v1/sync/${encodeURIComponent(id)}/push`, { password: pw, cross_machine: true });
-      toast('已推送', 'ok', { detail: `revision ${r.revision ?? '—'} · ${jsonBrief(r, 200)}` });
-    } else if (kind === 'pull') {
-      const r = await api('POST', `/api/v1/sync/${encodeURIComponent(id)}/pull`, { password: pw, write_cookies: true });
-      toast('已拉取', 'ok', { detail: jsonBrief(r, 200) });
-    }
-    await loadSync(true);
-    renderView();
-  } catch (e) {
-    // 口令错是高频失败，单独给一条人话指引
-    const pwBad = /密钥|指纹|412|KEY_MISMATCH|password/i.test(e.message + (e.code || ''));
-    toastErr(e, kind === 'push' ? '推送失败' : '拉取失败');
-    if (pwBad) toast('密钥指纹不一致', 'err', { hint: '主密码和远端快照的口令不一样，或远端用了另一台机器的密钥。换对的那个再试。' });
+  const current = S.profiles.find(p => p.id === id);
+  const path = '/api/v1/sync/' + encodeURIComponent(id) + '/';
+  if (kind === 'push') {
+    return runSyncTask(id, async () => {
+      const result = await api('POST', path+'push', {password:pw,cross_machine:true});
+      toast('已推送到服务器','ok',{detail:`${current?.name || id} · v${result.revision}`});
+    });
   }
+  const recover = () => {
+    const keep = !!$('#pull-keep-settings')?.checked;
+    return runSyncTask(id, async () => {
+      const result = await api('POST', path+'pull', {password:pw, revision, write_cookies:true,
+        apply_settings:!keep, force:!!revision});
+      toast(result.noop ? '本机已是该版本' : '已恢复到本机','ok',{detail:`${result.name || current?.name || id} · v${result.revision}`});
+    });
+  };
+  if (!current) return recover();
+  confirmDanger({
+    title:revision ? `恢复到 v${revision}` : '拉取服务器快照', sub:current.name, okLabel:'确认恢复',
+    body:`恢复时将关闭该环境的窗口并替换本机浏览数据。尚未推送的改动请先导出备份。
+       <label class="check mt3"><input type="checkbox" id="pull-keep-settings">保留本机代理、扩展和窗口设置</label>`,
+    action:recover,
+  });
 }
 
 async function openSyncDiff(id) {
-  const pw = S.syncPw || ($('#sync-pw') || {}).value || localStorage.getItem('zw_sync_pw') || '';
+  const pw = S.syncPw;
   openDialog({
     title: '同步差异',
     body: `<div class="row"><span class="spin"></span><span class="faint fs12">读取中…</span></div>`,
     footer: `<div class="grow"></div><button class="btn sm" data-act="dlg-close">关闭</button>`,
   });
   try {
-    const d = await api('GET', `/api/v1/sync/${encodeURIComponent(id)}/diff${pw ? '?password=' + encodeURIComponent(pw) : ''}`);
-    const kvRows = Object.entries(d).filter(([k]) => k !== 'profile_id' && k !== 'name')
-      .map(([k, v]) => `<span class="kv-k mono">${esc(k)}</span><span class="kv-v mono">${esc(typeof v === 'object' ? jsonBrief(v, 200) : v)}</span>`).join('');
+    const d = await api('GET', `/api/v1/sync/${encodeURIComponent(id)}/diff`, undefined, {headers:snapshotHeaders(pw)});
+    const kvRows = [
+      ['本机版本', d.local_revision ? 'v'+d.local_revision : '尚未推送'],
+      ['服务器版本', d.remote_revision ? 'v'+d.remote_revision : '尚未发布'],
+      ['快照大小', fmtBytes(d.remote_size)],
+      ['是否启用同步', d.enabled ? '是' : '否'],
+      ['本机改动', d.needs_push ? '待推送' : '没有待推送标记'],
+      ['上次口令核对', d.same_password_as_last_push == null ? '未提供主密码' : !d.local_pw_fp || !d.local_revision ? '暂无记录' : d.same_password_as_last_push ? '一致' : '不一致'],
+    ].map(([key,value]) => `<span class="kv-k">${key}</span><span class="kv-v">${esc(value)}</span>`).join('');
     openDialog({
       title: '同步差异',
       sub: esc(d.name || ''),
-      body: `${d.needs_pull ? '<div class="notice mb3"><span class="nic">↓</span><div>远端比本地新，建议拉取。</div></div>' : ''}
+      body: `${d.needs_pull ? '<div class="notice mb3"><span class="nic">↓</span><div>本机和服务器的版本不同。请先导出本机改动，再拉取对应版本。</div></div>' : ''}
         ${d.key_mismatch ? '<div class="notice bad mb3"><span class="nic">⛔</span><div><b>密钥指纹不一致</b>：本地与远端的主密码不是同一个，任何落盘动作都会被中止。</div></div>' : ''}
         <div class="kv">${kvRows}</div>`,
       footer: `<div class="grow"></div><button class="btn sm" data-act="dlg-close">关闭</button>`,
@@ -2945,9 +3112,9 @@ async function openSyncHistory(id) {
       </tr>`).join('') : `<tr><td colspan="5"><div class="empty"><b>远端还没有快照</b>先推送一次。</div></td></tr>`;
     openDialog({
       title: '版本历史',
-      sub: `本地 rev ${d.local_revision ?? 0}${d.latest ? ' · 远端最新 rev ' + (d.latest.revision ?? '—') : ''}`,
+      sub: `本地 v${d.local_revision ?? 0}${d.latest ? ' · 远端最新 v' + (d.latest.revision ?? '—') : ''}`,
       body: `<div class="table-wrap"><table class="tbl"><thead><tr>
-        <th style="width:80px">revision</th><th style="width:100px">大小</th><th style="width:170px">时间</th><th style="width:140px">口令指纹</th><th>操作</th>
+        <th style="width:80px">版本</th><th style="width:100px">大小</th><th style="width:170px">时间</th><th style="width:140px">口令指纹</th><th>操作</th>
         </tr></thead><tbody>${rows}</tbody></table></div>`,
       footer: `<div class="grow"></div><button class="btn sm" data-act="dlg-close">关闭</button>`,
       wide: true,
@@ -3213,10 +3380,14 @@ async function loadMeta() {
     const engineOk = !!(S.meta.engine && S.meta.engine.ok);
     $('#sf-node').textContent = S.meta.node_id || '—';
     $('#sf-engine').className = 'sf-dot ' + (engineOk ? 'ok' : 'bad');
-    $('#sf-engine-txt').textContent = engineOk ? String((S.meta.engine.version || '就绪')).replace('Chromium ', '') : '缺失';
+    $('#sf-engine-txt').textContent = engineOk ? '就绪' : '缺失';
+    $('#sf-engine-txt').title = S.meta.engine?.version || '';
+    $('#sf-node').title = S.meta.node_id || '';
     const hubOk = !!S.meta.hub_configured;
-    $('#sf-hub').className = 'sf-dot ' + (hubOk ? 'ok' : 'warn');
-    $('#sf-hub-txt').textContent = hubOk ? String(S.meta.hub_url || '').replace(/^https?:\/\//, '') : '未配置';
+    if (!S.syncState) {
+      $('#sf-hub').className = 'sf-dot warn';
+      $('#sf-hub-txt').textContent = hubOk ? '待检查' : '未配置';
+    }
     return true;
   } catch (e) {
     $('#sf-node').textContent = '未连接';
@@ -3296,13 +3467,16 @@ async function loadSync(force) {
   const jobs = [];
   jobs.push((async () => {
     try { S.syncState = await api('GET', '/api/v1/sync/state'); }
-    catch (e) { if (S.syncState === null) S.syncState = null; pollFail(e, 'sync'); }
+    catch (e) { S.syncState = null; pollFail(e, 'sync'); }
   })());
   jobs.push((async () => {
     try { S.syncRemote = await api('GET', '/api/v1/sync/remote'); }
-    catch (e) { pollFail(e, 'sync-remote'); }
+    catch (e) { S.syncRemote = null; if (S.view === 'sync') pollFail(e, 'sync-remote'); }
   })());
   await Promise.all(jobs);
+  $('#sf-hub').className = 'sf-dot ' + (S.syncState?.hub_ok ? 'ok' : S.syncState?.hub_configured ? 'bad' : 'warn');
+  $('#sf-hub-txt').title = S.syncState?.hub_url || '未配置';
+  $('#sf-hub-txt').textContent = !S.syncState?.hub_configured ? '未配置' : S.syncState.hub_ok ? '已连接' : '连接失败';
 }
 
 async function loadAudit() {
@@ -3394,7 +3568,9 @@ function renderView(opt) {
     console.error('[zw] render failed', e);
   }
   box.innerHTML = html;
+  if (opt.soft) box.querySelector('.view-enter')?.classList.remove('view-enter');
   box.scrollTop = opt.soft ? scroll : 0;
+  if ($('#sync-pw')) $('#sync-pw').value = S.syncPw;
   if (focusMemo) {
     const again = document.getElementById(focusMemo.id);
     if (again && again.focus) {
@@ -3408,6 +3584,10 @@ function renderView(opt) {
 }
 
 function afterRender() {
+  if (S.focusSearch && $('#f-q')) {
+    S.focusSearch = false;
+    $('#f-q').focus(); $('#f-q').select();
+  }
   // indeterminate 只能用属性 API 设，HTML 属性里没有对应值
   const ck = $('#ck-all');
   if (ck && ck.dataset.indet === '1') ck.indeterminate = true;
@@ -3462,7 +3642,7 @@ async function profileAction(id, kind) {
 function rerenderRows() {
   // 只重画行，不动工具栏——避免搜索框在操作瞬间失焦
   const tb = $('#p-tbody');
-  if (!tb) return;
+  if (!tb) { if (S.view === "overview") renderView({ soft:true }); return; }
   const rows = visibleProfiles();
   tb.innerHTML = rows.length ? rows.map(profileRow).join('') : tb.innerHTML;
 }
@@ -3569,18 +3749,18 @@ async function exportProfile(id) {
   try {
     // 主密码必须显式带上：导出包是用它加密的，而服务端进程不一定有 ZW_SYNC_PASSWORD
     // （Windows 上一键部署会写进 .env，但不该假设总在）。用户在同步页填过就复用。
-    let usePw = (S.syncPw || (($('#sync-pw') || {}).value) || localStorage.getItem('zw_sync_pw') || '');
+    let usePw = S.syncPw;
     if (!usePw) {
       const typed = await askText({
         title: '导出需要主密码',
         label: '主密码',
         password: true,
         placeholder: '与同步用的是同一个主密码',
-        hint: '导出包用它加密，导入时必须输入同一个。本次只在内存里用，不写 localStorage。',
+        hint: '导出包用它加密，导入时必须输入同一个。刷新或关闭本页后需要重新输入。',
         okLabel: '导出',
       });
       if (typed === null) { if (btn) btn.classList.remove('loading'); return; }
-      usePw = typed.trim();
+      usePw = typed;
       if (usePw) S.syncPw = usePw;   // 本次会话内复用，别让用户反复输
     }
     const resp = await api('POST', `/api/v1/profiles/${encodeURIComponent(id)}/export`,
@@ -3602,24 +3782,25 @@ async function exportProfile(id) {
 function openImport() {
   openDialog({
     title: '导入环境',
-    sub: '上传另一个 core 导出的包',
-    body: `<div class="notice info mb3"><span class="nic">ⓘ</span><div>导入包自带指纹与 cookie。跨机搬运登录态请优先用「同步」而不是导入：同步会走加密快照与 CAS，不会静默覆盖别人的版本。</div></div>
-      <div class="field mb3"><label>选择 .zwpkg 文件</label><input class="input" type="file" id="im-file" style="height:auto;padding:5px 8px"></div>
-      <div class="field"><label>包密码（如果导出时设了）</label><input class="input mono" type="password" id="im-pass" placeholder="可留空"></div>`,
+    sub: '从其他电脑或本机备份恢复',
+    body: `<div class="notice info mb3"><span class="nic">ⓘ</span><div>请只打开可信快照。若环境编号已存在，将替换本机浏览数据并关闭该环境的窗口。请先导出本机未保存的改动。</div></div>
+      <div class="field mb3"><label for="im-file">选择 .zwp 快照文件</label><input class="input" type="file" accept=".zwp,.zwpkg" id="im-file" style="height:auto;padding:5px 8px"></div>
+      <div class="field"><label>导出时的主密码</label><input class="input mono" type="password" id="im-pass" autocomplete="new-password" placeholder="如已在客户端配置，可留空"></div>`,
     footer: `<div class="grow"></div><button class="btn sm" data-act="dlg-close">取消</button><button class="btn sm primary" id="im-go">导入</button>`,
     onMount(root) {
       $('#im-go', root).addEventListener('click', async (ev) => {
         const btn = ev.currentTarget;
         const f = ($('#im-file', root).files || [])[0];
         if (!f) { toast('先选一个文件', 'err'); return; }
+        if (btn.disabled) return;
+        btn.disabled = true;
         btn.classList.add('loading');
         try {
-          const buf = await f.arrayBuffer();
           const pass = $('#im-pass', root).value;
-          const resp = await fetch('/api/v1/profiles/import' + (pass ? '?password=' + encodeURIComponent(pass) : ''), {
+          const resp = await fetch('/api/v1/profiles/import', {
             method: 'POST',
-            headers: Object.assign({ 'Content-Type': 'application/octet-stream' }, S.token ? { Authorization: 'Bearer ' + S.token } : {}),
-            body: buf,
+            headers: Object.assign({ 'Content-Type': 'application/octet-stream' }, snapshotHeaders(pass), S.token ? { Authorization: 'Bearer ' + S.token } : {}),
+            body: f,
           });
           const ct = resp.headers.get('content-type') || '';
           const data = ct.includes('json') ? await resp.json() : null;
@@ -3631,11 +3812,12 @@ function openImport() {
             btn.classList.remove('loading');
             return;
           }
-          toast(`已导入 ${(data && data.data && data.data.name) || '环境'}`, 'ok');
+          toast(`已导入 ${data?.data?.profile?.name || '环境'}`, 'ok');
           closeDialog();
           await refreshView({ quiet: true, force: true });
           renderView({ soft: true });
-        } catch (e) { toastErr(e, '导入失败'); btn.classList.remove('loading'); }
+        } catch (e) { toastErr(e, '导入失败'); }
+        finally { btn.disabled = false; btn.classList.remove('loading'); }
       });
     },
   });
@@ -3763,33 +3945,17 @@ async function runDoctor() {
 async function pushAll() {
   const pw = await syncPassword();
   if (!pw) return;
-  // 契约把路径从 /sync/all/push 改成了 /sync/push-all；后端可能还在旧路径上，两个都试
-  const paths = ['/api/v1/sync/push-all', '/api/v1/sync/all/push'];
-  let lastErr = null;
-  for (const p of paths) {
-    try {
-      const r = await api('POST', p, { password: pw });
-      toast('全量推送完成', 'ok', { detail: jsonBrief(r, 260) });
-      await loadSync(true);
-      renderView({ soft: true });
-      return;
-    } catch (e) {
-      lastErr = e;
-      if (!e.todo) break;   // 不是 404，就没必要换路径重试
-    }
-  }
-  toastErr(lastErr, '全量推送失败');
-}
-
-async function importRemote(profileId) {
-  const pw = await syncPassword();
-  if (!pw) return;
-  try {
-    const r = await api('POST', `/api/v1/sync/${encodeURIComponent(profileId)}/pull`, { password: pw, write_cookies: true, force: true });
-    toast('已拉取到本机', 'ok', { detail: jsonBrief(r, 220) });
-    await refreshView({ quiet: true, force: true });
-    renderView({ soft: true });
-  } catch (e) { toastErr(e, '拉取失败'); }
+  const count = S.syncState?.profiles.filter(p => p.enabled).length || 0;
+  confirmDanger({
+    title:'推送全部环境', okLabel:'开始推送',
+    body:`本机有 ${count} 个环境已启用同步。将依次生成加密快照，期间可能临时打开浏览器窗口。`,
+    action:() => runSyncTask('*', async () => {
+      const r = await api('POST','/api/v1/sync/push-all',{password:pw});
+      const failures = (r.results || []).filter(x => !x.ok);
+      toast(`已推送 ${r.ok} / ${r.total} 个环境`, failures.length ? 'pending' : 'ok',
+        {detail:failures.slice(0,3).map(f => f.name + ' · ' + f.error).join('\n')});
+    }),
+  });
 }
 
 async function pageAction(kind) {
@@ -3927,10 +4093,28 @@ function onAct(act, node, ev) {
       break;
     }
     case 'sel-clear': S.sel.clear(); renderView({ soft: true }); break;
-    case 'goto-group': S.filters.group = node.dataset.group; switchView('profiles'); break;
+    case 'retry-home': refreshView({force:true}); break;
+    case 'go-sync': switchView('sync'); break;
+    case 'go-ops': switchView('ops'); break;
+    case 'import-file': openImport(); break;
+    case 'export': exportProfile(id); break;
+    case 'reset-filters':
+      S.filters = {q:'',group:'',state:''}; renderView({soft:true}); $('#f-q')?.focus(); break;
+    case 'go-running':
+    case 'go-profiles':
+    case 'goto-group':
+      S.filters = {q:'',group:act === 'goto-group' ? node.dataset.group || '__ungrouped__' : '',
+                   state:act === 'go-running' ? 'running' : ''};
+      switchView('profiles'); break;
     case 'ev-toggle': {
-      const box = $(`[data-ev-detail="${node.dataset.ev}"]`);
-      if (box) box.classList.toggle('hidden');
+      const key = node.dataset.ev;
+      const box = node.querySelector('.ev-details');
+      if (box) {
+        const open = box.classList.contains('hidden');
+        box.classList.toggle('hidden', !open);
+        node.setAttribute('aria-expanded',String(open));
+        if (open) expandedEvents.add(key); else expandedEvents.delete(key);
+      }
       break;
     }
     case 'doctor-toggle': {
@@ -4171,7 +4355,17 @@ function onAct(act, node, ev) {
     case 'sync-diff': openSyncDiff(id); break;
     case 'sync-history': openSyncHistory(id); break;
     case 'sync-push-all': pushAll(); break;
-    case 'sync-import': importRemote(id); break;
+    case 'sync-import': syncAction('pull', id); break;
+    case 'sync-prev': S.syncPage--; renderView({soft:true}); break;
+    case 'sync-next': S.syncPage++; renderView({soft:true}); break;
+    case 'clear-password':
+      S.syncPw = ''; $('#sync-pw').value = ''; $('#sync-pw').focus(); break;
+    case 'legacy-use':
+      S.syncPw = localStorage.getItem('zw_sync_pw') || ''; $('#sync-pw').value = S.syncPw; break;
+    case 'legacy-clear':
+      confirmDanger({title:'移除旧密码记录',body:'请确认已妥善保管主密码。移除后，使用旧快照时需重新输入。',okLabel:'移除',action:() => {
+        localStorage.removeItem('zw_sync_pw'); S.syncPw = ''; renderView({soft:true});
+      }}); break;
     case 'sync-remote-refresh': loadSync(true).then(() => renderView({ soft: true })); break;
     case 'sync-test': {
       (async () => {
@@ -4188,20 +4382,9 @@ function onAct(act, node, ev) {
       })();
       break;
     }
-    case 'sync-pull-rev': {
-      (async () => {
-        const pw = await syncPassword();
-        if (!pw) return;
-        try {
-          const r = await api('POST', `/api/v1/sync/${encodeURIComponent(id)}/pull`,
-            { password: pw, revision: Number(node.dataset.rev) || undefined, write_cookies: true, force: true });
-          toast(`已拉取 rev ${node.dataset.rev}`, 'ok', { detail: jsonBrief(r, 180) });
-          closeDialog();
-        } catch (e) { toastErr(e, '拉取指定版本失败'); }
-      })();
-      break;
-    }
-
+    case 'sync-pull-rev':
+      closeDialog();
+      syncAction('pull', id, Number(node.dataset.rev)); break;
     case 'audit-apply': {
       S.audit.action = ($('#a-action') || {}).value || '';
       S.audit.profile = S.auditDraft || '';
@@ -4335,15 +4518,23 @@ document.addEventListener('click', (ev) => {
 
 /* 输入类：搜索防抖 300ms，避免每敲一个字打一次请求 */
 const onSearch = debounce(() => { renderView({ soft: true }); }, 300);
+document.addEventListener('compositionend', ev => {
+  if (['f-q','sync-q'].includes(ev.target.id)) {
+    if (ev.target.id === 'f-q') S.filters.q = ev.target.value;
+    else S.syncQuery = ev.target.value;
+    renderView({soft:true});
+  }
+});
 document.addEventListener('input', (ev) => {
   const t = ev.target;
-  if (t.id === 'f-q') { S.filters.q = t.value; renderView({ soft: true }); return; }
+  if (t.id === 'f-q') { S.filters.q = t.value; if (!ev.isComposing) renderView({ soft: true }); return; }
   if (t.id === 'd-cookie-q') { S.data.cookieQ = t.value; onSearch(); return; }
   if (t.id === 'd-expr') { S.data.expr = t.value; return; }
   // 这几项都要立刻进状态：8 秒轮询会整块重画，不记下来就等于"打一半字被清空"
   if (t.id === 'd-url') { S.data.url = t.value; return; }
   if (t.id === 'd-origins') { S.data.origins = t.value; return; }
   if (t.id === 'sync-pw') { S.syncPw = t.value; return; }
+  if (t.id === 'sync-q') { S.syncQuery = t.value; S.syncPage = 0; if (!ev.isComposing) renderView({soft:true}); return; }
   if (t.id === 'a-profile') { S.auditDraft = t.value; return; }
   if (t.classList && t.classList.contains('invalid')) t.closest('.field').classList.remove('invalid');
 });
@@ -4367,19 +4558,21 @@ document.addEventListener('change', (ev) => {
   } else if (t.id === 'd-start') { S.data.startIfNeeded = t.checked; }
   else if (t.id === 'd-newtab') { S.data.newTab = t.checked; }
   else if (t.id === 'a-action') { /* 用「筛选」按钮触发，避免每改一次就查一次 */ }
-  else if (t.id === 'sync-remember') {
-    const pw = ($('#sync-pw') || {}).value || '';
-    if (t.checked && pw) localStorage.setItem('zw_sync_pw', pw);
-    if (!t.checked) localStorage.removeItem('zw_sync_pw');
-  }
+
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter' && ev.target.id === 'a-profile') { ev.preventDefault(); onAct('audit-apply', ev.target); }
-  if (ev.key === 'Escape') { closeMenu(); if ($('#drawer').classList.contains('open')) closeDrawer(); }
+  if (ev.key === 'Escape') {
+    if ($('#dlg').open) return; // 浏览器先关最上层的原生弹窗。
+    if (menuEl) closeMenu();
+    else if ($('#drawer').classList.contains('open')) closeDrawer();
+  }
   // ⌘K / Ctrl+K 聚焦搜索框，键盘党常用
   if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
-    const q = $('#f-q');
-    if (q) { ev.preventDefault(); q.focus(); q.select(); }
+    if ($('#dlg').open || $('#drawer').classList.contains('open') || $('#login').classList.contains('show')) return;
+    ev.preventDefault();
+    if (S.view !== 'profiles') { S.focusSearch = true; switchView('profiles'); }
+    else { $('#f-q')?.focus(); $('#f-q')?.select(); }
   }
 });
 
@@ -4470,10 +4663,12 @@ function startPolling() {
   stopPolling();
   pollTimer = setInterval(() => {
     // 页面不可见时不拉数据：内网里同时开几个控制台会把 core 拖慢
-    if (document.hidden || !S.autorefresh || !S.booted) return;
+    if (document.hidden || !S.autorefresh || !S.booted || syncTasks.size || S.polling || menuEl) return;
+    if (document.activeElement?.matches('input:focus,textarea:focus,select:focus')) return;
     // 抽屉/弹窗/登录卡开着时也不刷新列表，免得用户正在看的内容被换掉
     if ($('#dlg').open || $('#drawer').classList.contains('open') || $('#login').classList.contains('show')) return;
-    refreshView({ quiet: true }).catch(() => {});
+    S.polling = true;
+    refreshView({ quiet: true }).catch(() => {}).finally(() => { S.polling = false; });
   }, 8000);
 }
 function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
@@ -4486,7 +4681,7 @@ boot().catch((e) => {
   console.error(e);
   $('#view').innerHTML = `<div class="view-inner"><div class="notice bad"><span class="nic">⛔</span>
     <div><b>控制台启动失败</b><div class="mono fs11 mt1">${esc(e && e.message)}</div>
-    <div class="fs11 mt1">先确认 core 在跑：<span class="mono">bash scripts/run-dev.sh</span>，再刷新本页。</div></div></div></div>`;
+    <div class="fs11 mt1">请先打开知纹客户端并确认本机服务已连接，然后刷新本页。</div></div></div></div>`;
 });
 </script>
 </body>

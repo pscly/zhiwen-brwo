@@ -16,35 +16,35 @@
      3) 窄屏（<720px）卡片竖排、表格横向滚动。
    字号阶梯 10.5 / 11 / 12 / 13 / 14 / 20，圆角只有 14 / 12 / 9 / 999 四档。
    ========================================================================== */
+/* 离线工作台共用系统字体，跟随 Windows 明暗模式。 */
 :root{
-  --bg:#08090b;
-  --ink:#eef1f6; --ink-2:#a3abb8; --ink-3:#737b89; --ink-4:#4d545f;
-  --line:rgba(255,255,255,.075); --line-2:rgba(255,255,255,.12); --line-3:rgba(255,255,255,.18);
-  --glass:rgba(24,27,33,.55); --glass-lite:rgba(255,255,255,.045); --glass-hover:rgba(255,255,255,.075);
-  --glass-sunk:rgba(0,0,0,.28);
-  --hi:inset 0 1px 0 rgba(255,255,255,.08);
-  --sh-1:0 1px 2px rgba(0,0,0,.35);
-  --sh-2:0 10px 30px -12px rgba(0,0,0,.65), 0 2px 8px -4px rgba(0,0,0,.5);
-  --sh-3:0 32px 80px -24px rgba(0,0,0,.8), 0 6px 20px -8px rgba(0,0,0,.6);
-  --accent:#5d9dff; --accent-dk:#2f6fe0;
-  --ok:#3ddc97; --warn:#f5b544; --bad:#ff5f57;
-  --r-card:14px; --r-ctrl:9px; --r-pill:999px;
-  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:20px; --s6:24px;
-  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
-  --ui:-apple-system,BlinkMacSystemFont,"SF Pro SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  color-scheme:dark;
+  --bg:#0e1527; --bg-soft:#172138;
+  --ink:#f0f4ff; --ink-2:#c4cee2; --ink-3:#9baeca; --ink-4:#8294b3;
+  --line:#2b3854; --line-2:#3e4e6a; --line-3:#5d7396;
+  --glass:#172138; --glass-lite:#1e2b45; --glass-hover:#263855; --glass-sunk:#101a30;
+  --hi:inset 0 1px 0 #ffffff08;
+  --sh-1:0 1px 2px #0308161f; --sh-2:0 3px 12px #03081621;
+  --sh-3:0 18px 60px #050b1c80;
+  --accent:#96b4ff; --accent-ink:#fff; --accent-dk:#405bdd;
+  --ok:#50dfbd; --warn:#ffd07d; --bad:#ff948b; --info:#a5c3ff;
+  --r-card:14px; --r-ctrl:8px; --r-pill:999px;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:20px; --s6:24px; --s8:32px;
+  --mono:"Cascadia Mono",Consolas,ui-monospace,SFMono-Regular,Menlo,"Microsoft YaHei UI",monospace;
+  --ui:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
   --ease:cubic-bezier(.32,.72,0,1);
 }
 @media (prefers-color-scheme: light){
   :root{
-    --bg:#eceef2; --ink:#14171c; --ink-2:#4d5563; --ink-3:#7a8290; --ink-4:#a3aab6;
-    --line:rgba(12,18,28,.10); --line-2:rgba(12,18,28,.16); --line-3:rgba(12,18,28,.24);
-    --glass:rgba(255,255,255,.74); --glass-lite:rgba(255,255,255,.6); --glass-hover:rgba(12,18,28,.06);
-    --glass-sunk:rgba(12,18,28,.05);
-    --hi:inset 0 1px 0 rgba(255,255,255,.9);
-    --sh-1:0 1px 2px rgba(16,24,40,.08);
-    --sh-2:0 10px 30px -14px rgba(16,24,40,.28), 0 2px 6px -3px rgba(16,24,40,.12);
-    --sh-3:0 30px 70px -26px rgba(16,24,40,.35), 0 8px 20px -10px rgba(16,24,40,.18);
-    --accent:#2f6fe0;
+    color-scheme:light;
+    --bg:#f3f6fb; --bg-soft:#f8fafe;
+    --ink:#172544; --ink-2:#435675; --ink-3:#5d6e8b; --ink-4:#7385a2;
+    --line:#dfe6f0; --line-2:#c9d4e6; --line-3:#99acca;
+    --glass:#fff; --glass-lite:#f4f7fc; --glass-hover:#eaf0fd; --glass-sunk:#f7f9fd;
+    --hi:inset 0 1px 0 #fff; --sh-1:0 1px 2px #19356108;
+    --sh-2:0 3px 10px #19356108,0 1px 2px #19356104;
+    --sh-3:0 18px 60px #12255230; --accent:#3452c6;
+    --ok:#00765c; --warn:#975400; --bad:#c43139; --info:#3251c6;
   }
 }
 *{box-sizing:border-box}
@@ -53,14 +53,6 @@ html{height:100%}
 body{
   margin:0; min-height:100%; background:var(--bg); color:var(--ink);
   font:13px/1.55 var(--ui); -webkit-font-smoothing:antialiased; letter-spacing:.005em;
-}
-/* 背景氛围层：两团极淡冷光。固定在 body::before，切视图时不会跟着重绘。 */
-body::before{
-  content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
-  background:
-    radial-gradient(900px 520px at 14% -6%, rgba(93,157,255,.10), transparent 62%),
-    radial-gradient(760px 460px at 96% 8%, rgba(61,220,151,.055), transparent 60%),
-    linear-gradient(180deg, rgba(255,255,255,.018), transparent 32%);
 }
 ::selection{background:rgba(93,157,255,.32)}
 :focus-visible{outline:2px solid rgba(93,157,255,.55); outline-offset:2px}
@@ -426,6 +418,130 @@ dialog.dlg::backdrop{background:rgba(3,5,8,.6); backdrop-filter:blur(4px)}
   .acct{border-left:0; padding-left:0}
   .mach-badges{max-width:46%}
 }
+
+button:focus-visible,[tabindex]:focus-visible,a:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.btn{font-weight:550}
+.btn:hover:not(:disabled){background-color:var(--glass-hover)}
+.btn.primary,.btn.primary:hover:not(:disabled){background:var(--accent-dk);border-color:transparent;color:#fff;box-shadow:0 2px 4px #243ead22}
+.btn.primary:hover:not(:disabled){background:#3048c4}
+.btn.sm{min-height:32px;font-size:13px}
+.btn.xs{min-height:28px;padding:0 10px;font-size:12px}
+input.input,select.select,textarea.textarea{font-size:13px}
+input::placeholder,textarea::placeholder{opacity:1;color:var(--ink-3)}
+.tbl{font-variant-numeric:tabular-nums}
+.tbl thead th{background:var(--bg-soft);color:var(--ink-2);height:40px;font-size:12px}
+.tbl tbody td{font-size:13px;padding-block:12px}
+.table-wrap,.glass{background:var(--glass);backdrop-filter:none;-webkit-backdrop-filter:none}
+.card-title{font-size:15px;color:var(--ink);letter-spacing:0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+
+/* 服务器状态与客户端共用一组颜色。 */
+.brand-mark{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:#4564dc;box-shadow:none}
+.brand-mark::after,.brand-mark::before{display:none}
+.brand-txt{gap:3px}
+.brand-txt b{font-size:17px}
+#login{background:radial-gradient(ellipse at 50% 0%,#2a417e,transparent 65%),#121d3e}
+.login-card{background:var(--glass);border:1px solid var(--line);padding:30px}
+.login-card .input{min-height:42px}
+#btn-login{min-height:42px}
+.login-hint{font-size:12px;line-height:1.75}
+.topbar{background:#151f40;color:#fff;min-height:66px;gap:22px;border:none;box-shadow:0 2px 5px #06163317}
+.topbar .brand-txt span,.topbar .acct,.topbar .conn{color:#c8d5ed}
+.topbar .who{color:#fff}
+.topbar .acct{border-color:#3a4a6a}
+.topbar .conn{background:#253355;border:1px solid #3b4a67}
+.topbar .pulse:not(.err):not(.off){background:#53e1bf}
+.topbar .btn{background:transparent;border:1px solid #405175;color:#fff;box-shadow:none}
+.topbar .btn.ghost{color:#cbd8f0;border-color:transparent}
+.topbar .btn:hover:not(:disabled){background:#293d72;color:white}
+.tabs{gap:3px;background:none;border:0;border-radius:0;padding:0}
+.tab{padding:9px 16px;color:#bfcdeb;white-space:nowrap;border-radius:8px;font-size:14px;font-weight:550}
+.tab:hover{background:#233258;color:white}
+.tab.active{background:#2c4074;color:white;box-shadow:inset 0 -3px #53e1bf}
+.tb-right{flex-wrap:wrap;justify-content:flex-end}
+.topbar :focus-visible{outline-color:#72f7d6}
+main{padding-top:23px}
+.machine-heading{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:20px}
+.machine-heading h1{font-size:22px;font-weight:680;letter-spacing:.02em;margin:0}
+.machine-heading .sub{color:var(--ink-3);font-size:13px}
+#hub-origin{font:13px var(--mono);color:var(--ink-2);overflow-wrap:anywhere}
+.onboard{margin:0 0 16px;padding:16px 20px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;line-height:1.8}
+.onboard p{margin:0;color:var(--ink-2)}
+.onboard strong{font-size:15px}
+.onboard.warn{border-color:var(--warn)}
+.kpi-grid{grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}
+.kpi{display:flex;flex-direction:column;gap:4px;background:var(--glass);padding:16px 19px;text-align:left;color:var(--ink);font:inherit;min-width:0;box-shadow:var(--sh-2);border:1px solid var(--line)}
+.kpi[data-filter],.kpi[data-browsers]{cursor:pointer}
+.kpi:hover{border-color:var(--accent)}
+.kpi-val{font-size:27px;line-height:1.25;font-weight:670;font-variant-numeric:tabular-nums}
+.kpi-label{order:-1;color:var(--ink-2);font-size:13px;letter-spacing:0;margin:0}
+.kpi-hint{font-size:12px;color:var(--ink-3);margin:0;white-space:normal}
+.kpi[data-filter="online"] .kpi-val{color:var(--ok)}
+.kpi.has-pending{border-color:var(--warn);color:var(--warn)}
+.srv.glass{border:0;background:transparent;box-shadow:none;padding:0;margin:14px 0 24px;gap:8px 18px;flex-wrap:wrap}
+.srv span{min-width:0;overflow-wrap:anywhere}
+.srv em{color:var(--ink-3)}
+.sec-head{align-items:center;gap:10px;margin:20px 0 14px}
+.sec-head h2{letter-spacing:0;font-size:17px;color:var(--ink);font-weight:660}
+.sec-head .sub{font-size:12px;color:var(--ink-3)}
+.sec-head input.input{max-width:275px;flex:1 1 220px;margin-left:auto}
+.sec-head select{font:13px var(--ui);color:var(--ink);padding:6px 10px;background:var(--glass);border:1px solid var(--line-2);border-radius:8px}
+.mach-grid{gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));align-items:stretch}
+.mach{min-width:0;padding:20px;display:flex;flex-direction:column}
+.mach:only-child:not(.term-open){max-width:720px}
+.mach[data-status="pending"]{border-color:var(--warn)}
+.mach .pulse{margin-top:8px}
+.mach .pulse.warn{background:var(--warn)}
+.mach .pulse.warn::after{border-color:var(--warn)}
+.mach-name{font-size:16px;font-weight:680}
+.mach-sub{font-size:12px;white-space:normal;overflow-wrap:anywhere}
+.mach-fields{gap:15px 10px;padding-top:16px;margin-top:16px;border-top:1px solid var(--line)}
+.mach-fields dt{font-size:12px;color:var(--ink-3);letter-spacing:0}
+.mach-fields dd{font-size:13px;line-height:1.6;white-space:normal;overflow-wrap:anywhere}
+.mach-fields .f.wide dd span{white-space:normal;font-size:12px}
+.mach-acts{border-top:1px solid var(--line)}
+.mach-acts .btn{font-size:12px;padding:0 10px}
+.mach [data-upgrade]{margin-top:7px;text-decoration:none}
+#mach-reset{border:1px solid var(--line-2)}
+.br-name{overflow-wrap:anywhere}
+.br-h{flex-wrap:wrap}
+@media(max-width:1190px){
+ .topbar{gap:8px;padding:10px 16px}
+ .tab{padding-inline:10px}
+ .topbar .brand-txt span,.topbar .acct{display:none}
+ .kpi{padding:14px}
+}
+@media(max-width:960px){
+ .topbar{flex-wrap:wrap}
+ .topbar .tabs{order:9;flex-basis:100%;overflow-x:auto}
+ .topbar .tab{flex:1}
+ .kpi-grid{gap:8px}
+ .kpi{padding:11px 12px}
+ .kpi-hint{font-size:11px}
+ .mach-grid{grid-template-columns:1fr}
+}
+@media(max-width:720px){
+ .kpi-grid{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .kpi{grid-column:span 2}
+ .kpi:nth-child(n+4){grid-column:span 3}
+ .kpi-val{font-size:22px}
+ .kpi-hint,.topbar .brand-txt,.machine-heading .sub{display:none}
+ .machine-heading{gap:8px;margin-bottom:14px}
+ .machine-heading h1{font-size:19px}
+ .machine-heading .grow{display:none}
+ .machine-heading #hub-origin{order:9;width:100%}
+ .sec-head{flex-wrap:wrap;gap:8px}
+ .sec-head .grow{flex:1 0 35%}
+ .sec-head input.input{max-width:none;flex:1;min-width:145px}
+ .topbar .tab{font-size:12px;padding:8px 6px}
+ .topbar .tb-right{gap:4px}
+ .topbar .btn.sm{font-size:12px;padding-inline:6px}
+ .topbar .conn{display:none}
+ .topbar{padding:10px 12px}
+ .mach{padding:15px}
+ .mach-fields{gap:10px}
+}
+@media(max-width:420px){.topbar .tab{padding-inline:3px}.machine-heading .btn{font-size:12px;padding-inline:6px}}
 </style>
 </head>
 <body>
@@ -434,7 +550,7 @@ dialog.dlg::backdrop{background:rgba(3,5,8,.6); backdrop-filter:blur(4px)}
 <div id="login">
   <form class="login-card" id="login-form" autocomplete="off" novalidate>
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true"></div>
+      <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="M8 9H23L9 23H22" fill="none" stroke="#fff" stroke-width="3.4" stroke-linejoin="round"/><path fill="#53e1bf" d="M21 21.3h3.5v3.4H21z"/></svg></div>
       <div class="brand-txt"><b>知纹 · 机群控制台</b><span>服务器端管理</span></div>
     </div>
     <label for="u">登录名</label>
@@ -444,9 +560,8 @@ dialog.dlg::backdrop{background:rgba(3,5,8,.6); backdrop-filter:blur(4px)}
     <div class="login-err" id="login-err" role="status"></div>
     <button class="btn primary block" id="btn-login" type="submit">登录</button>
     <div class="login-hint">
-      这是你自己服务器的管理面板。忘记密码就看部署机上的
-      <code>/opt/zhiwen-hub/.env</code> 里 <code>ZW_PANEL_USER</code> 与 <code>ZW_PANEL_PASSWORD</code>。
-    </div>
+      请使用服务器管理账号登录。新电脑请先安装客户端，再在此核对并允许设备。
+      </div>
   </form>
 </div>
 
@@ -454,7 +569,7 @@ dialog.dlg::backdrop{background:rgba(3,5,8,.6); backdrop-filter:blur(4px)}
 <div id="app" hidden>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true"></div>
+      <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="M8 9H23L9 23H22" fill="none" stroke="#fff" stroke-width="3.4" stroke-linejoin="round"/><path fill="#53e1bf" d="M21 21.3h3.5v3.4H21z"/></svg></div>
       <div class="brand-txt"><b>知纹</b><span>机群控制台</span></div>
     </div>
     <nav class="tabs" id="tabs" role="tablist" aria-label="视图切换">
@@ -479,12 +594,28 @@ dialog.dlg::backdrop{background:rgba(3,5,8,.6); backdrop-filter:blur(4px)}
   <main>
     <!-- ① 机器 -->
     <section class="view-sec" id="view-machines" role="tabpanel" aria-label="机器">
+      <div class="machine-heading">
+        <h1>设备总览</h1><span class="sub">查看接入状态与浏览器环境</span><div class="grow"></div>
+        <span id="hub-origin"></span>
+        <button type="button" class="btn sm" id="copy-origin" data-label="已复制服务器地址">复制地址</button>
+        <a class="btn sm primary" href="https://github.com/pscly/zhiwen-brwo/releases/latest/download/zhiwen-client-Windows-x64-setup.exe" target="_blank" rel="noopener noreferrer">下载 Windows 客户端 ↓</a>
+      </div>
       <div class="kpi-grid" id="kpis"></div>
       <div class="srv glass" id="srv" hidden></div>
-      <div class="sec-head">
-        <h2>机器</h2>
-        <span class="sub">每 10 秒自动刷新；卡片里的「终端」能直接在这台机器上执行命令</span>
+      <div class="glass onboard" id="onboard" hidden>
+        <div><strong id="onboard-title"></strong><p id="onboard-hint"></p></div>
+        <div class="grow"></div><button type="button" class="btn sm primary" id="pending-only">查看待授权</button>
       </div>
+      <div class="sec-head">
+        <h2>设备列表</h2><span id="mach-count" class="sub" aria-live="polite"></span><div class="grow"></div>
+        <input class="input" type="search" id="mach-query" placeholder="搜索名称、IP 或机器码" aria-label="搜索设备">
+        <select id="mach-filter" aria-label="设备状态">
+          <option value="">全部状态</option><option value="pending">待授权</option><option value="online">在线</option>
+          <option value="offline">离线</option><option value="blocked">已拒绝或下线</option>
+        </select>
+        <button type="button" class="btn sm" id="mach-reset" hidden>重置</button>
+      </div>
+      <div class="glass empty" id="mach-no-match" hidden><b>没有匹配的设备</b>换个关键词或重置筛选。</div>
       <div class="mach-grid" id="mach-list"></div>
       <div class="glass empty" id="mach-empty" hidden></div>
     </section>
@@ -492,8 +623,12 @@ dialog.dlg::backdrop{background:rgba(3,5,8,.6); backdrop-filter:blur(4px)}
     <!-- ② 浏览器 -->
     <section class="view-sec" id="view-browsers" role="tabpanel" aria-label="浏览器" hidden>
       <div class="sec-head">
-        <h2>浏览器环境</h2>
-        <span class="sub">按机器分组；CDP 地址可点可复制，局域网内直接接管</span>
+        <h2>浏览器环境</h2><span class="sub">离线设备显示上次上报状态</span>
+        <div class="grow"></div>
+        <input type="search" class="input" placeholder="搜索环境、设备或分组" id="br-query" aria-label="搜索浏览器环境">
+        <select id="br-status" aria-label="浏览器状态"><option value="">全部状态</option>
+          <option value="running">运行中</option><option value="stopped">已停止</option>
+          <option value="offline">设备离线</option></select>
       </div>
       <div class="br-list" id="br-list"></div>
     </section>
@@ -1170,26 +1305,74 @@ window.addEventListener('hashchange', () => {
 });
 
 /* ── KPI / 服务器信息 ───────────────────────────────────────────────────── */
+const searchMachines = $('#mach-query');
+const machineFilter = $('#mach-filter');
+$('#hub-origin').textContent = location.origin;
+$('#copy-origin').addEventListener('click',() => copy(location.origin, '已复制服务器地址'));
+function deviceGroup(dev){
+  if (dev.status === 'pending') return 'pending';
+  if (['rejected','revoked'].includes(dev.status)) return 'blocked';
+  return dev.online ? 'online' : 'offline';
+}
+function filterCards(){
+  const term = searchMachines.value.trim().toLowerCase();
+  const flag = machineFilter.value;
+  let visible = 0;
+  for (const card of cards.values()){
+    const dev = card.dev;
+    const match = [dev.hostname, dev.label, dev.last_ip, dev.device_id].some(v => String(v || '').toLowerCase().includes(term));
+    card.root.hidden = !match || (!!flag && deviceGroup(dev) !== flag);
+    if (!card.root.hidden) visible++;
+  }
+  $('#mach-reset').hidden = !term && !flag;
+  $('#mach-no-match').hidden = !!visible || !cards.size;
+  $('#mach-count').textContent = visible + ' / ' + cards.size + ' 台';
+}
+function setMachineFilter(value) {
+  searchMachines.value = '';
+  machineFilter.value = value;
+  filterCards();
+}
+machineFilter.addEventListener('change',filterCards);
+searchMachines.addEventListener('input',filterCards);
+$('#mach-reset').addEventListener('click',() => setMachineFilter(''));
+$('#pending-only').addEventListener('click',() => setMachineFilter('pending'));
+$('#kpis').addEventListener('click', ev => {
+  const k = ev.target.closest('.kpi');
+  if (!k) return;
+  if (k.hasAttribute('data-filter')) setMachineFilter(k.dataset.filter);
+  if (k.hasAttribute('data-browsers')) {
+    $('#br-query').value = '';
+    $('#br-status').value = k.dataset.browsers;
+    renderBrowsers();
+    switchView('browsers');
+  }
+});
+
 function renderKpis(){
   const d = state.data || {};
   const t = d.totals || {};
   const machines = d.machines || [];
-  const online = (t.online != null) ? num(t.online) : machines.filter(m => m.online).length;
-  const browsers = (t.browsers != null) ? num(t.browsers) : machines.reduce((s, m) => s + m.browsers.length, 0);
-  const running = (t.running != null) ? num(t.running) : machines.reduce((s, m) => s + m.running, 0);
-  const total = (t.machines != null) ? num(t.machines) : machines.length;
-  const pending = num(t.pending || 0);
+  const online = machines.filter(m => deviceGroup(m) === 'online');
+  const browsers = (t.browsers != null) ? num(t.browsers) : machines.reduce((s,m) => s+m.browsers.length,0);
+  const running = online.reduce((s,m) => s + num(m.running), 0);
+  const pending = machines.filter(m => m.status === 'pending').length;
   const items = [
-    ['机器', total, '在册设备（含离线、含已踢）'],
-    ['在线', online, '180 秒内有心跳'],
-    ['待授权', pending, pending ? '等你点「允许」' : '没有待处理的设备'],
-    ['浏览器', browsers, '已上报的环境数'],
-    ['运行中', running, '正在跑的环境'],
+    ['设备总数', machines.length, '包含已停用的设备', 'data-filter=""'],
+    ['在线', online.length, '已授权且心跳正常', 'data-filter="online"'],
+    ['待授权', pending, pending ? '请核对新设备' : '暂无接入申请', 'data-filter="pending"'],
+    ['浏览器环境', browsers, '设备上报的环境', 'data-browsers=""'],
+    ['运行中', running, '仅统计在线设备', 'data-browsers="running"'],
   ];
-  $('#kpis').innerHTML = items.map(([k, v, hint]) =>
-    '<div class="kpi"><div class="kpi-val">' + esc(v) + '</div>' +
-    '<div class="kpi-label">' + esc(k) + '</div>' +
-    '<div class="kpi-hint">' + esc(hint) + '</div></div>').join('');
+  $('#kpis').innerHTML = items.map(([k,v,hint,attr],i) =>
+    '<button type="button" class="kpi' + (i === 2 && pending ? ' has-pending' : '') + '" ' + attr + '><span class="kpi-val">' + esc(v) + '</span>' +
+    '<span class="kpi-label">' + k + '</span><span class="kpi-hint">' + hint + '</span></button>').join('');
+  $('#onboard').hidden = !!machines.length && !pending;
+  $('#onboard').classList.toggle('warn',!!pending);
+  $('#onboard-title').textContent = pending ? pending + ' 台新设备正在等待授权' : '连接第一台 Windows 电脑';
+  $('#onboard-hint').textContent = pending ? '核对电脑名称、IP 和机器码，确认是你的设备后点击「允许」。客户端会自动更新授权状态。' :
+    '在目标电脑安装知纹，打开客户端填入上面的服务器地址。若出现接入申请，回到这里核对机器码并允许。';
+  $('#pending-only').hidden = !pending;
 }
 function renderSrv(){
   const s = (state.data && state.data.server) || {};
@@ -1308,7 +1491,9 @@ function fillCard(card, dev){
   let upEl = r.sub.parentNode ? r.sub.parentNode.querySelector('[data-upgrade]') : null;
   if (upgrade){
     if (!upEl){
-      upEl = document.createElement('span');
+      upEl = document.createElement('a');
+      upEl.href = 'https://github.com/pscly/zhiwen-brwo/releases/latest';
+      upEl.target = '_blank'; upEl.rel = 'noopener noreferrer';
       upEl.className = 'badge warn';
       upEl.setAttribute('data-upgrade', '1');
       upEl.textContent = '可升级';
@@ -1323,7 +1508,8 @@ function fillCard(card, dev){
   const pending = dev.status === 'pending';
   const rejected = dev.status === 'rejected';
   const blocked = revoked || rejected;
-  const online = dev.online && !blocked;
+  const online = dev.online && !blocked && !pending;
+  card.root.dataset.status = deviceGroup(dev);
   r.dot.className = 'pulse' + (blocked ? ' err' : pending ? ' warn' : online ? '' : ' off');
   r.dot.title = revoked ? '已踢下线' : rejected ? '已被拒绝' : pending ? '等待授权' : online ? '在线' : '离线';
 
@@ -1356,12 +1542,12 @@ function fillCard(card, dev){
   else if (dev.shell_enabled === true && dev.shell_polling === false)
     bg.push('<span class="badge warn" title="设备没有来拉取命令：可能是客户端版本太老、命令行开关被关，或本机服务没起来">终端未连接</span>');
   if (dev.shell_enabled === true) bg.push('<span class="badge ok">命令行开</span>');
-  else if (dev.shell_enabled === false) bg.push('<span class="badge bad">命令行关</span>');
+  else if (dev.shell_enabled === false) bg.push('<span class="badge">命令行关</span>');
   if (dev.core_base && dev.core_reachable === false) bg.push('<span class="badge warn">控制台不可直连</span>');
   r.badges.innerHTML = bg.join('');
 
   r.env.textContent = (dev.profiles || dev.running)
-    ? dev.profiles + ' 个 · ' + dev.running + ' 运行'
+    ? dev.profiles + ' 个 · ' + (online ? '' : '上次 ') + dev.running + ' 运行'
     : '—';
   r.env.title = dev.max_running ? ('同时运行上限 ' + dev.max_running) : '';
   r.disk.textContent = dev.disk_human || '—';
@@ -1377,7 +1563,7 @@ function fillCard(card, dev){
   r.code.textContent = dev.device_id;
   r.copyBtn.dataset.copy = dev.device_id;
 
-  if (dev.core_base){
+  if (dev.core_base && !blocked && !pending && /^https?:\/\//i.test(dev.core_base)){
     r.open.href = dev.core_base;
     r.open.classList.remove('off');
     r.open.removeAttribute('aria-disabled');
@@ -1390,9 +1576,9 @@ function fillCard(card, dev){
     r.open.classList.add('off');
     r.open.setAttribute('aria-disabled', 'true');
     r.open.setAttribute('tabindex', '-1');
-    r.open.title = '这台机器没上报 core_base（客户端需 ≥0.5.0，且 core 与 hub 同网段）';
+    r.open.title = blocked || pending ? '请先确认设备已获授权。' : '设备尚未上报控制台地址，请检查客户端连接。';
   }
-  r.revokeBtn.hidden = revoked;
+  r.revokeBtn.hidden = revoked || pending || rejected;
   r.restoreBtn.hidden = !revoked;
   // 待授权 / 已拒绝时给「允许」；待授权还给「拒绝」。踢下线对它们没意义。
   r.approveBtn.hidden = !(pending || rejected);
@@ -1402,8 +1588,8 @@ function fillCard(card, dev){
 }
 
 function cmpDevices(a, b){
-  const ao = (a.online && a.status !== 'revoked') ? 0 : 1;
-  const bo = (b.online && b.status !== 'revoked') ? 0 : 1;
+  const priority = {pending:0,online:1,offline:2,blocked:3};
+  const ao = priority[deviceGroup(a)], bo = priority[deviceGroup(b)];
   if (ao !== bo) return ao - bo;
   const an = (a.label || a.hostname || a.device_id).toLowerCase();
   const bn = (b.label || b.hostname || b.device_id).toLowerCase();
@@ -1483,6 +1669,7 @@ function renderMachines(){
     if (dev){ t.dev = dev; syncTermChrome(t); }
   });
   renderEmpty();
+  filterCards();
 }
 
 /* ── 浏览器视图 ─────────────────────────────────────────────────────────── */
@@ -1506,14 +1693,15 @@ function cmpVer(a, b){
 // 状态本身没变，但**可信度变了**，必须让用户看出来。
 function stateBadge(st, stale){
   const s = String(st || '');
+  const labelByState = {running:'运行中',stopped:'已停止',starting:'启动中',stopping:'停止中',failed:'失败',crashed:'异常退出'};
   if (stale){
-    const label = s ? ('上次：' + s) : '上次状态未知';
+    const label = s ? ('上次：' + (labelByState[s] || s)) : '上次状态未知';
     return '<span class="badge" title="这台机器当前离线，显示的是它最后一次上报的状态">' +
       '<i class="dot"></i>' + esc(label) + '</span>';
   }
-  if (s === 'running') return '<span class="badge ok"><i class="dot ok"></i>running</span>';
-  if (s === 'stopped') return '<span class="badge"><i class="dot"></i>stopped</span>';
-  if (s === 'starting' || s === 'stopping') return '<span class="badge warn"><i class="dot warn"></i>' + esc(s) + '</span>';
+  if (s === 'running') return '<span class="badge ok"><i class="dot ok"></i>运行中</span>';
+  if (s === 'stopped') return '<span class="badge"><i class="dot"></i>已停止</span>';
+  if (s === 'starting' || s === 'stopping') return '<span class="badge warn"><i class="dot warn"></i>' + esc(labelByState[s] || s) + '</span>';
   if (!s) return '<span class="muted">—</span>';
   return '<span class="badge">' + esc(s) + '</span>';
 }
@@ -1522,9 +1710,24 @@ function cdpCell(url, label){
   return '<div class="cdp-cell"><span class="mono ellip" title="' + esc(url) + '">' + esc(url) + '</span>' +
     '<button class="btn xs ghost" type="button" data-copy="' + esc(url) + '" data-label="已复制 ' + esc(label) + '">复制</button></div>';
 }
+$('#br-query').addEventListener('input',renderBrowsers);
+$('#br-status').addEventListener('change',renderBrowsers);
 function renderBrowsers(){
   const host = $('#br-list');
-  const devs = (state.data ? state.data.machines : []).slice().sort(cmpDevices);
+  const term = $('#br-query').value.trim().toLowerCase(), flag = $('#br-status').value;
+  const devs = (state.data?.machines || []).slice().sort(cmpDevices).map(dev => {
+    const online = deviceGroup(dev) === 'online';
+    const browsers = dev.browsers.filter(b => {
+      if (flag === 'offline' ? online : flag && (!online || flag !== b.state)) return false;
+      return [dev.hostname,dev.label,dev.last_ip,b.name,b.id,b.group].some(v => String(v || '').toLowerCase().includes(term));
+    });
+    return {...dev,online,browsers};
+  }).filter(dev => !term && !flag || dev.browsers.length);
+  if (!devs.length && (term || flag)){
+    host.innerHTML = '<div class="glass empty"><b>没有匹配的浏览器环境</b><button class="btn sm" type="button" id="br-reset">清除筛选</button></div>';
+    $('#br-reset').onclick = () => { $('#br-query').value = ''; $('#br-status').value = ''; renderBrowsers(); };
+    return;
+  }
   if (!devs.length){
     host.innerHTML = '<div class="glass empty"><span class="e-ico">◌</span><b>还没有机器</b>' +
       '<div>机器上线并上报环境清单之后，这里会按机器分组列出浏览器。</div></div>';
@@ -2617,9 +2820,14 @@ $('#mach-list').addEventListener('click', async (ev) => {
     if (act === 'copy-code'){ await copy(dev.device_id, '已复制机器码'); return; }
 
     if (act === 'approve'){
-      await api('POST', '/panel/api/devices/' + enc(id) + '/approve', {});
-      toast(name + ' 已允许接入', 'ok');
-      await refresh({});
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await api('POST', '/panel/api/devices/' + enc(id) + '/approve', {});
+        toast(name + ' 已允许接入', 'ok');
+        if (machineFilter.value === 'pending') setMachineFilter('');
+        await refresh({});
+      } finally { btn.disabled = false; }
       return;
     }
     if (act === 'reject'){

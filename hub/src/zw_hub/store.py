@@ -38,7 +38,7 @@ class HubError(Exception):
 
 
 def valid_id(value: str) -> str:
-    if not ID_RE.match(value or ""):
+    if not ID_RE.fullmatch(value or ""):
         raise HubError(400, "INVALID_ID", f"非法标识：{value!r}（只允许字母数字下划线短横，4-64 位）")
     return value
 
@@ -161,12 +161,26 @@ class Store:
         revs: list[int] = []
         for p in d.glob("v*.meta.json"):
             m = re.match(r"v(\d+)\.meta\.json$", p.name)
-            if m:
+            if m and self._blob_path(pid, int(m.group(1))).is_file():
                 revs.append(int(m.group(1)))
         return sorted(revs)
 
+    def revision_history(self, pid: str) -> tuple[list[BlobMeta], int]:
+        """只展示可下载的版本。中断上传遗留的文件也占用编号，避免下一次推送撞上 CAS。"""
+        with _snapshot_lock:
+            items = [self.get_meta(pid, rev) for rev in self.list_revisions(pid)]
+            highest = 0
+            for path in (self.blobs / pid).glob("v*"):
+                if match := re.fullmatch(r"v(\d+)\.(?:blob|meta\.json)", path.name):
+                    highest = max(highest, int(match[1]))
+            return items, highest
+
     @_snapshot_write
     def delete_blob(self, pid: str, rev: int) -> None:
+        ptr = self.latest / f"{valid_id(pid)}.json"
+        if ptr.exists() and self.get_latest(pid)["revision"] == rev:
+            # 仅撤下被明确删除的指针，不得把别的未发布快照设为最新。
+            ptr.unlink()
         for p in (self._blob_path(pid, rev), self._meta_path(pid, rev)):
             if p.exists():
                 p.unlink()
@@ -199,6 +213,8 @@ class Store:
                     "REVISION_NOT_MONOTONIC",
                     f"当前 latest 是 v{current.get('revision')}，不接受更小或相等的 v{rev}（强制请显式 force=true）",
                 )
+        if not self._blob_path(pid, rev).is_file():
+            raise HubError(404, "BLOB_NOT_FOUND", f"{pid} 的 v{rev} 不存在")
         meta = self.get_meta(pid, rev)
         payload = {
             "profile_id": pid,

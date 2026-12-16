@@ -38,6 +38,9 @@ def scene(hub_url, tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "remember_open_tabs", lambda p: {})
     monkeypatch.setattr(mgr, "local_ws", lambda p: None)
     p = mgr.create_profile({"name": "租约测试", "with_default_packs": False})
+    monkeypatch.setattr(engines, "browser_cmdline", lambda pid: f'chrome "--user-data-dir={mgr.udd_path(p["id"])}"')
+    monkeypatch.setattr(engines, "port_owner_pid", lambda port: 123456)
+    monkeypatch.setattr(engines, "pid_alive", lambda pid: pid == 123456 and calls.count("spawn") > calls.count("stop"))
     try:
         yield p["id"], hub, calls
     finally:
@@ -224,6 +227,65 @@ def test_crash_without_restart_releases_lease(scene, monkeypatch):
     mgr._update(pid, restart_policy="never")
     monkeypatch.setattr(engines, "probe", lambda port: False)
     monkeypatch.setattr(engines, "browser_cmdline", lambda pid: "")
+    monkeypatch.setattr(engines, "pid_alive", lambda pid: False)
     assert mgr.health_tick()[0]["restart_skipped"]
     assert hub.get_lease(pid) is None
     assert not (mgr.profile_dir(pid) / "lease.json").exists()
+
+
+def test_reused_port_other_environment_cannot_be_closed_or_saved(scene, monkeypatch):
+    pid, hub, calls = scene
+    mgr.start(pid)
+    monkeypatch.setattr(engines, "browser_cmdline", lambda pid: "chrome --user-data-dir=/other/udd")
+    monkeypatch.setattr(launcher, "remember_open_tabs", lambda p: calls.append("remember") or {})
+    monkeypatch.setattr(engines, "close_via_cdp", lambda port: calls.append("close"))
+    mgr.stop(pid)
+    assert calls == ["spawn"]
+    assert not hub.get_lease(pid)
+
+
+def test_failed_stop_does_not_release_live_window(scene, monkeypatch):
+    pid, hub, calls = scene
+    mgr.start(pid)
+    with monkeypatch.context() as stalled:
+        stalled.setattr(engines, "terminate", lambda *_a, **_kw: "still-running")
+        with pytest.raises(mgr.ProfileError) as exc:
+            mgr.stop(pid)
+        assert exc.value.code == "STATE_CONFLICT"
+        assert hub.get_lease(pid) and "run" in ProfileLease.current(mgr.profile_dir(pid)).holds
+        assert mgr.get_profile(pid)["pid"] == 123456
+    mgr.stop(pid)
+    assert not hub.get_lease(pid)
+
+
+def test_rebuild_rejects_sibling_or_renamed_directory(scene, monkeypatch):
+    from zw_core import gateway
+
+    pid, _, calls = scene
+    mgr._update(pid, state="running", pid=123456, cdp_port=31022)
+    monkeypatch.setattr(engines, "probe", lambda port: True)
+    monkeypatch.setattr(engines, "browser_cmdline",
+                        lambda ignored: f'chrome "--user-data-dir={mgr.udd_path(pid)}-copy"')
+    monkeypatch.setattr(mgr, "reap_orphan_browsers", lambda: {"killed": []})
+    assert mgr.rebuild_gateway_routes()["restored"] == []
+    assert gateway.ROUTER.get(pid) is None
+    assert not calls
+
+
+def test_desktop_stays_available_if_leased_window_will_not_stop(scene, monkeypatch):
+    from types import SimpleNamespace
+    from zw_core.client import LocalCore
+
+    pid, hub, _ = scene
+    mgr.start(pid)
+    core = LocalCore()
+    server = core.server = SimpleNamespace(should_exit=False)
+    with monkeypatch.context() as stalled:
+        stalled.setattr(engines, "terminate", lambda *_a, **_kw: "still-running")
+        core.stop()
+        assert core.server is server and not server.should_exit
+        assert "关闭" in core.error
+        assert hub.get_lease(pid)
+    core.stop()
+    assert server.should_exit and core.server is None
+    assert not hub.get_lease(pid)

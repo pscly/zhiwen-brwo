@@ -1001,3 +1001,20 @@ def test_extensions_active_resolves_engine_when_profile_path_empty(client, monke
         f"没有回退到 find_chrome：传给探测的路径是 {seen[-1]!r}"
     )
     assert got.get("extensions_active") is True, got.get("extensions_active")
+
+
+def test_snapshot_password_does_not_require_a_query_string(client, monkeypatch):
+    from urllib.parse import quote
+    from zw_core.services import manager, sync
+
+    sample = "模拟口令 +&% /"
+    headers = {**H, "X-ZW-Sync-Password": quote(sample, safe="")}
+    monkeypatch.setattr(manager, "import_profile", lambda data, password: {"matches": password == sample})
+    monkeypatch.setattr(sync, "diff", lambda ref, password: {"matches": password == sample})
+    a = client.post("/api/v1/profiles/import", headers=headers, content=b"fixture")
+    b = client.get("/api/v1/sync/test/diff", headers=headers)
+    for response in [a, b]:
+        assert response.status_code == 200 and response.json()["data"]["matches"]
+        assert not response.request.url.query and sample not in response.text
+    legacy = client.get("/api/v1/sync/test/diff", headers=H, params={"password": sample})
+    assert legacy.json()["data"]["matches"]

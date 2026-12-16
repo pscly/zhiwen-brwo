@@ -111,4 +111,6 @@ jobs:
           ZW_CLIENT_HOME: ${{ runner.temp }}\unit-client
         run: |
           python -m pip install -e ./core -e ./hub pytest pytest-asyncio pytest-timeout
-          python -m pytest tests/test_client.py tests/test_attach_version.py tests/test_no_console.py tests/test_engine_windows_status.py tests/test_storage_origins.py tests/test_proxyrelay.py -q -rs --timeout=90 --timeout-method=thread --durations=10
+          python -m pytest tests/test_desktop_reliability.py tests/test_client.py tests/test_attach_version.py tests/test_no_console.py tests/test_engine_windows_status.py tests/test_storage_origins.py tests/test_proxyrelay.py -q -rs --timeout=90 --timeout-method=thread --durations=10
+      - name: 桌面首次连接、窗口布局与断线重试
+        run: python scripts/desktop-check.py

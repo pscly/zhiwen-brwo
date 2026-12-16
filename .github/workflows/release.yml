@@ -78,6 +78,9 @@ jobs:
           # 静默挂几十分钟，极难定位（真的这样浪费过两轮 CI）。
           python -m pytest tests -q -rs --durations=10 --timeout=90 --timeout-method=thread
 
+      - name: 真实工作台连接、搜索、重连与自检隔离
+        run: python scripts/desktop-check.py
+
       - name: 构建可执行文件
         shell: bash
         run: python -m PyInstaller packaging/zhiwen-client.spec --noconfirm
@@ -161,13 +164,23 @@ jobs:
           ls -la dist/ | grep -i setup || true
           ls -la packaging/windows/ | grep -i setup || true
 
-      - name: 实际安装、覆盖安装、运行自检与卸载
+      - name: 下载固定基线安装包并核对摘要
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.8.42 -R pscly/zhiwen-brwo -p zhiwen-client-Windows-x64-setup.exe -O "$env:RUNNER_TEMP\baseline-0842.exe"
+          if ((Get-FileHash "$env:RUNNER_TEMP\baseline-0842.exe" -Algorithm SHA256).Hash -ne "0aa4fbd33d1bc6d5ea9e3ba1cf7c7164f30fc0511659514992ebaeaa409ab985") {
+            throw "旧版安装包摘要不符"
+          }
+
+      - name: 新装、从 0.8.42 升级、运行成品与卸载
         env:
           ZW_SMOKE_RUNNER: ${{ runner.environment }}
         run: python packaging/windows/smoke-install.py
 
       - name: 用成品下载默认内核并实测扩展加载
-        if: inputs.check_engine
+        if: inputs.check_engine || startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           ZW_DOWNLOAD_PROXY_AUTODETECT: "false"
@@ -229,8 +242,40 @@ jobs:
           body: |
             仅 Windows 10/11 x64。推荐下载 `zhiwen-client-Windows-x64-setup.exe`，免安装请选择 `zhiwen-client-Windows-x64.exe`。两个文件均附 SHA256 校验和，未做代码签名。
 
-            升级前请先保存工作、停止浏览器环境并从托盘退出旧客户端。安装后填写自己的 Hub 地址，首次接入需管理员按部署设置审批。新装默认关闭远程执行，升级保留之前的设置。
+            升级前请先保存工作、停止浏览器环境并点击旧客户端的「退出」。安装后自动连接上次保存的地址，首次启动可在连接页修改默认地址。新设备按服务器设置审批。新装默认关闭远程执行，升级保留之前的设置。
 
             跨机使用时请将 Hub 与所有客户端同步升级。启用同步的环境启动前必须能连到 Hub。发现远端版本变化时，请先导出本地改动，再拉取并核对。
 
             查看本版本仓库中的 CHANGELOG.md 和 docs/交付验收清单.md 了解更新及验收步骤。
+
+  verify-published:
+    name: 从 Release 回下载并独立实装
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    env:
+      NO_PROXY: 127.0.0.1,localhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 核对已发布文件并准备临时 Hub
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m pip install ./hub httpx
+          if ($LASTEXITCODE) { throw "准备临时 Hub 失败" }
+          python scripts/verify-windows-release.py "$env:GITHUB_REF_NAME" --dest dist
+          if ($LASTEXITCODE) { throw "回下载文件校验失败" }
+          Move-Item dist/zhiwen-client-Windows-x64.exe dist/zhiwen-client.exe
+          gh release download v0.8.42 -R pscly/zhiwen-brwo -p zhiwen-client-Windows-x64-setup.exe -O "$env:RUNNER_TEMP\baseline-0842.exe"
+          if ($LASTEXITCODE) { throw "下载旧版失败" }
+          "ZW_RELEASE_VERSION=$($env:GITHUB_REF_NAME.Substring(1))" >> $env:GITHUB_ENV
+      - name: 独立复测成品安装、升级、工作台与端到端
+        env:
+          ZW_SMOKE_RUNNER: ${{ runner.environment }}
+        run: python packaging/windows/smoke-install.py

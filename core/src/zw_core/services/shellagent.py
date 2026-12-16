@@ -77,7 +77,7 @@ class ShellAgent:
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="zw-shell", daemon=True)
         self._thread.start()
-        logger.info("远程命令行代理已启动 device=%s", self.device_id)
+        logger.info("远程命令行代理启动，当前%s", "已开启" if self._enabled else "已关闭")
 
     def stop(self) -> None:
         self._stop.set()

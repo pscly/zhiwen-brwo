@@ -27,11 +27,11 @@
 
 ; ── 版本号：CI 用 /D 传入，本地编译退回默认值 ────────────────────────────
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.0"
+  #define MyAppVersion "0.8.43"
 #endif
 ; Windows 文件属性要的是四段纯数字（x.y.z.w），CI 会额外传一份
 #ifndef MyAppVersion4
-  #define MyAppVersion4 "0.0.0.0"
+  #define MyAppVersion4 "0.8.43.0"
 #endif
 
 ; ── 显示名 vs 路径名（必须分开，别合并）──────────────────────────
@@ -102,14 +102,10 @@ WizardStyle=modern
 ShowLanguageDialog=no
 DisableWelcomePage=yes
 
-; 覆盖安装时如果客户端还开着，让安装程序提示关闭
-; **`force` 而不是 `yes`**（2026-11-22 实测）：`yes` 在静默安装时遇到正在运行的
-; 客户端会**弹确认框**，而静默模式下没人能点 → 安装器直接以 exit code 5 取消，
-; 远程升级就卡在"装不上"。
-; `force` 会直接关掉旧进程，配合下面 [Run] 的 `skipifnotsilent` 条目自动拉起新版，
-; 远程升级才算真正闭环（不需要额外传 /CLOSEAPPLICATIONS）。
-CloseApplications=force
-; 程序由我们自己 [Run] 拉起，不让 Inno 代劳（它的重启时机不可控）
+; 工作台在运行时请用户保存并退出，禁止按映像名结束其他窗口。
+AppMutex=ZhiwenClient.Desktop.8A4F2C31
+CloseApplications=no
+SetupIconFile=..\..\dist\zhiwen.ico
 RestartApplications=no
 
 ; 装坏了能查：日志写 %TEMP%\Setup Log*.txt
@@ -162,29 +158,9 @@ Name: "{group}\Uninstall {#MyAppDirName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppDirName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "{cm:AppComment}"; Tasks: desktopicon
 
 [Run]
-; 装完直接打开（postinstall = 在完成页显示成勾选框，默认勾上）
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram}"; Flags: nowait postinstall skipifsilent
-
-; **静默安装也必须把程序拉起来**（2026-11-21 实测踩到）。
-;
-; 上面那条带 `skipifsilent`：静默安装时**不启动**。而升级脚本通常还会传
-; `/CLOSEAPPLICATIONS` 先把旧客户端关掉 —— 两者一叠加，静默升级的结果是
-; **程序被关了、新版的也没起来**，机器直接离线，必须人工去点一次。
-; 远程给云电脑升级时我就这么把它搞离线了（连续两次）。
-;
-; 这一条只在静默安装时生效（`skipifnotsilent`），保证装完立刻有进程在跑。
-; 用 `nowait` 不阻塞安装器退出；不弹任何窗口。
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent runhidden; Check: ShouldLaunch
-
-; **再加一层保险：延时 20 秒后再拉一次**（2026-11-22 实测教训）。
-;
-; 直接拉起有个真实风险：exe 刚被替换，Windows Defender 可能正在扫它、
-; 或者文件句柄还没完全释放 → 新进程起不来就再也没人管了，机器直接下线。
-;
-; 这一条起一个**分离的 cmd**：它先等 20 秒（此时安装器早已退出、扫描也结束），
-; 再 `start` 客户端。cmd 是独立进程，安装器退出/崩溃都不影响它。
-; 用它兜底之后，"静默升级把机器搞下线"这个失败模式就不成立了。
-Filename: "{sys}\cmd.exe"; Parameters: "/c timeout /t 20 /nobreak >nul & start """" ""{app}\{#MyAppExeName}"""""; Flags: nowait skipifnotsilent runhidden; Check: ShouldLaunch
+; 桌面和静默安装各启动一次。两种模式均支持 /NOLAUNCH=1。
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram}"; Flags: nowait postinstall skipifsilent; Check: ShouldLaunch
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent; Check: ShouldLaunch
 
 [Registry]
 ; 开机自启：勾了 autostart 才写，卸载时 uninsdeletevalue 把这个值删掉。
@@ -194,21 +170,11 @@ Filename: "{sys}\cmd.exe"; Parameters: "/c timeout /t 20 /nobreak >nul & start "
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ZhiwenClient"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [InstallDelete]
-; 老版本（≤0.4.0）装在中文目录里。升级到本版本后安装位置变成 ZhiwenClient，
-; 旧目录如果留着就是一份孤儿文件（卸载项指向新目录，旧文件再也删不掉）。
-; 这里在安装前清掉它 —— 目录名是我们自己创建的，不会误删别人的东西。
-;
-; **两条路径都要清**：`{autopf}` 的含义取决于本次安装模式 ——
-;   管理员安装（/ALLUSERS）→ {autopf} = C:\Program Files
-;   按用户安装（默认）    → {autopf} = %LOCALAPPDATA%\Programs
-; 如果老版本是用**另一种模式**装的（比如当初点了「为所有用户安装」，
-; 这次默认按用户装），那 `{autopf}\知纹客户端` 指的不是同一个目录，
-; 旧的中文目录会原地残留 —— 用户看到"还有一份"，卸载也删不掉。
-; 所以这里把两个位置都写上（不存在的路径 Inno 会跳过）。
-Type: filesandordirs; Name: "{autopf}\知纹客户端"
-Type: filesandordirs; Name: "{commonpf}\知纹客户端"
-Type: filesandordirs; Name: "{localappdata}\Programs\知纹客户端"
-Type: filesandordirs; Name: "{group}\知纹客户端"
+; 只清理空的旧目录和已知快捷方式。旧位置可能还保留用户手动放入的文件。
+Type: dirifempty; Name: "{autopf}\知纹客户端"
+Type: dirifempty; Name: "{commonpf}\知纹客户端"
+Type: dirifempty; Name: "{localappdata}\Programs\知纹客户端"
+Type: dirifempty; Name: "{group}\知纹客户端"
 Type: files; Name: "{autodesktop}\知纹客户端.lnk"
 Type: files; Name: "{commondesktop}\知纹客户端.lnk"
 
@@ -289,65 +255,53 @@ WindowsVersionNotSupported=这个安装程序只支持 Windows 10 / 11。
 OnlyOnTheseArchitectures=这个安装程序只能装在以下处理器架构的 Windows 上：%n%n%1
 
 [Code]
+var
+  AutostartRestored: Boolean;
+
 function ShouldLaunch: Boolean;
 begin
   Result := ExpandConstant('{param:NOLAUNCH|0}') <> '1';
 end;
 
-// 这一小段只做一件事：[Registry] 只能表达"勾了才写"，没法表达"没勾就删"。
-// 重装时如果用户把「开机自动启动」取消勾选了，得把上次留下的 Run 键清掉，
-// 否则"取消勾选"对已经装过的机器等于没生效。
-//
-// 用到的函数签名（已按 Inno Setup 官方文档核对，别凭印象改）：
-//   function RegDeleteValue(const RootKey: HKEY; const SubKeyName, ValueName: String): Boolean;
-//   function WizardIsTaskSelected(const Tasks: String): Boolean;
-//   procedure CurStepChanged(CurStep: TSetupStep);   // ssPostInstall = 文件装完之后
-//
-// **升级前把自己的进程结束掉**（2026-11-22 云电脑实测）
-//
-// 现象：静默安装报 exit code 5 并回滚，日志里是
-//   RestartManager found an application using one of our files: zhiwen-client.exe
-//   Some applications could not be shut down.
-//   Defaulting to Abort for suppressed message box
-//   User canceled the installation process.
-//
-// 根因：客户端**不响应 RestartManager 的关闭请求**（它是常驻托盘程序，收到
-// WM_CLOSE 也不退）。Inno 的 `CloseApplications=force` 仍然走 RestartManager，
-// 于是"关不掉 → 问用户 → 静默模式下没人答 → Abort → 回滚"。
-//
-// 远程升级时这一条会让"装新版"永远失败。所以这里在写文件之前直接 taskkill
-// **我们自己**的那个 exe（只按 {app} 里的完整路径匹配，不动别的程序）。
-// 装完之后 [Run] 的 `skipifnotsilent` 条目会把新版拉起来。
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+// 沿用客户端里最后一次开机自启选择，显式传入任务参数时以命令行为准。
+procedure RestoreAutostart;
 var
-  ResultCode: Integer;
+  I: Integer;
+  Arg: String;
 begin
-  NeedsRestart := False;
-  if FileExists(ExpandConstant('{app}\{#MyAppExeName}')) then
+  for I := 1 to ParamCount do
   begin
-    Log('升级前结束旧进程：' + ExpandConstant('{app}\{#MyAppExeName}'));
-    // /F 强制、/T 连子进程一起（core 是它的子进程）
-    Exec(ExpandConstant('{sys}\taskkill.exe'),
-         '/F /T /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    Log('taskkill 返回码：' + IntToStr(ResultCode));
-
-    // **连便携版一起结束**（2026-11-22 云电脑实测的根因）。
-    //
-    // Releases 里除了安装包还提供免安装的 `zhiwen-client-Windows-x64.exe`。
-    // 用户双击跑过一次之后，那个便携版会**一直占着 8730 端口**；此后装再多遍
-    // 新版，端口还是被旧便携版占着 —— 表现就是"装了新版但版本号一直不变"。
-    // 这台云电脑反复踩了三次（0.8.29 / 0.8.31 / 0.8.34 各一次）。
-    //
-    // 它们是同一个程序的另一份拷贝，升级时一起关掉是应该的；只按名字前缀
-    // `zhiwen-client` 匹配，不会碰到别的软件。
-    Exec(ExpandConstant('{sys}\taskkill.exe'),
-         '/F /IM zhiwen-client-Windows-x64.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    Log('结束便携版返回码：' + IntToStr(ResultCode));
-
-    // 给系统一点时间真正释放文件句柄与端口（任务管理器里进程消失 ≠ 端口立刻可用）
-    Sleep(2000);
+    Arg := Uppercase(ParamStr(I));
+    if (Pos('/TASKS=', Arg) = 1) or (Pos('/MERGETASKS=', Arg) = 1) then
+      Exit;
   end;
+  if RegValueExists(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'ZhiwenClient') then
+    WizardSelectTasks('autostart')
+  else
+    WizardSelectTasks('!autostart');
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpSelectTasks) and not AutostartRestored then
+  begin
+    RestoreAutostart;
+    AutostartRestored := True;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
   Result := '';
+  NeedsRestart := False;
+  // 0.8.42 及更早的工作台没有 AppMutex。
+  if FindWindowByWindowName('知纹 · 客户端') > 0 then
+  begin
+    Result := '请保存浏览器中的工作，在知纹客户端点击「退出」，然后重试。点击右上角 × 只会最小化。';
+    Exit;
+  end;
+  if WizardSilent and not AutostartRestored then
+    RestoreAutostart;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

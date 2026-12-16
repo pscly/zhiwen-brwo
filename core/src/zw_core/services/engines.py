@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import psutil
 
 from ..config import Settings, get_settings
 from .proc import popen_hidden, run_hidden
@@ -929,12 +930,10 @@ def spawn(cmdline: list[str], log_path: Path, env: dict[str, str] | None = None)
     # 不设 STARTUPINFO 的 SW_HIDE —— 否则 nCmdShow 被 Chrome 当成
     # "首个窗口别显示"，用户会以为浏览器没起来。这里的 creationflags
     # 与 CREATE_NO_WINDOW 由 proc 位或合并，进程组那一位不会被覆盖。
-    proc = popen_hidden(cmdline, gui_child=True, **kwargs)
-    # 父进程这边的句柄要立刻关掉，否则 core 重启后日志文件一直被占着
     try:
+        proc = popen_hidden(cmdline, gui_child=True, **kwargs)
+    finally:
         fh.close()
-    except OSError:
-        pass
     return proc
 
 
@@ -972,6 +971,15 @@ def port_owner_pid(port: int) -> int:
     """
     if port <= 0:
         return 0
+    # 首选结构化结果，避免中文 Windows 的输出编码与进程名空格问题。
+    if sys.platform != "darwin":
+        try:
+            for item in psutil.net_connections(kind="tcp4"):
+                if (item.status == psutil.CONN_LISTEN and item.laddr.port == port
+                        and item.laddr.ip in ("127.0.0.1", "0.0.0.0") and item.pid):
+                    return item.pid
+        except (OSError, psutil.Error):
+            pass
     if IS_WIN:
         try:
             out = run_hidden(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8)
@@ -993,7 +1001,7 @@ def port_owner_pid(port: int) -> int:
         if not text:
             continue
         for line in text.splitlines():
-            if f":{port}" not in line:
+            if not re.search(rf":{port}(?:\s|$)", line):
                 continue
             import re as _re
 
@@ -1016,6 +1024,12 @@ def browser_cmdline(pid: int) -> str:
     """
     if pid <= 0:
         return ""
+    try:
+        args = psutil.Process(pid).cmdline()
+        if args:
+            return subprocess.list2cmdline(args)
+    except (psutil.Error, OSError):
+        pass
     if IS_WIN:
         try:
             ps = f"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine"
@@ -1036,22 +1050,57 @@ def browser_cmdline(pid: int) -> str:
             return ""
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-        return raw.replace(b"\x00", b" ").decode("utf-8", "replace")
+        return subprocess.list2cmdline(raw.decode("utf-8", "replace").split("\x00"))
     except (OSError, PermissionError):
         return ""
 
 
-def is_our_browser(pid: int, profiles_root: Path) -> bool:
-    """这个 pid 是不是我们管理的浏览器（命令行里带我们 profiles 目录下的 user-data-dir）。"""
-    if pid <= 0:
-        return False
-    cmd = browser_cmdline(pid)
-    udd = _extract_udd(cmd)
+def _profile_path(udd: str | None, profiles_root: Path) -> bool:
     if not udd:
         return False
     try:
-        return Path(udd).resolve().is_relative_to(Path(profiles_root).resolve())
-    except OSError:
+        path = Path(udd).resolve()
+        return path.name == "udd" and path.parent.parent == Path(profiles_root).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def is_our_browser(pid: int, profiles_root: Path) -> bool:
+    """只识别本应用管理的根浏览器，排除渲染子进程与相似目录名。"""
+    cmd = browser_cmdline(pid) if pid > 0 else ""
+    return not _is_child_process(cmd) and _profile_path(_extract_udd(cmd), profiles_root)
+
+
+def browser_identity(pid: int, udd: Path) -> bool | None:
+    """True 为本环境，False 为其他进程，None 表示没有足够信息。"""
+    cmd = browser_cmdline(pid) if pid > 0 else ""
+    if not cmd:
+        return None
+    value = _extract_udd(cmd)
+    if not value or _is_child_process(cmd):
+        return False
+    try:
+        return Path(value).resolve() == Path(udd).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def owner_for(port: int, udd: Path, expected_pid: int | None = None) -> int:
+    """检查正在监听的进程和当前环境的确切用户目录，失败时不返回候选进程。"""
+    owner = port_owner_pid(port)
+    if owner <= 0 or (expected_pid and owner != expected_pid):
+        return 0
+    return owner if browser_identity(owner, udd) is True else 0
+
+
+def local_debug_url(url: str, port: int) -> bool:
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme == "ws" and parts.hostname == "127.0.0.1" and parts.port == port
+                and parts.username is None and parts.path.startswith("/devtools/browser/"))
+    except (ValueError, AttributeError):
         return False
 
 
@@ -1067,10 +1116,8 @@ def wait_ready(
     并在可能的情况下对齐 `DevToolsActivePort` 里的 ws 路径。
     """
     http_url = f"http://127.0.0.1:{port}"
-    profiles_root = Path(udd).parent.parent if udd is not None else None
     deadline = time.time() + timeout
     last_err = ""
-    warned_foreign = False
     while time.time() < deadline:
         if proc is not None and proc.poll() is not None:
             raise EngineError(
@@ -1088,30 +1135,12 @@ def wait_ready(
 
         if ready:
             # 端口通了，但要确认"通的是我们的进程"
-            if profiles_root is not None:
-                owner = port_owner_pid(port)
-                if owner and not is_our_browser(owner, profiles_root):
-                    raise EngineError(
-                        "PORT_MISMATCH",
-                        f"端口 {port} 被别的进程（pid={owner}）占用，不是刚启动的浏览器。"
-                        "这通常是同一环境有残留进程没退干净，或端口池落进了系统保留段。"
-                        "解决：先在维护页点「清理孤儿进程」，或调整 ZW_PORT_POOL_START/END。",
-                    )
-                if not owner and not warned_foreign:
-                    # 查不到 pid 不算失败（容器里 /proc 受限、ss 没装），但要留痕
-                    warned_foreign = True
-                    last_err = f"无法确认端口 {port} 的持有进程，已按可用处理"
-            # 若浏览器写了 DevToolsActivePort，用它校准 ws 路径
             if udd is not None:
+                if not local_debug_url(ws, port) or not owner_for(port, udd, proc.pid if proc else None):
+                    raise EngineError("PORT_MISMATCH", f"无法确认端口 {port} 属于本环境，已停止连接。")
                 got = read_devtools_port(udd)
-                if got and got[0] == port and got[1] and got[1] not in ws:
-                    last_err = f"ws 路径与 DevToolsActivePort 不一致（{got[1]} vs {ws}），用文件里的"
-                    ws = f"ws://127.0.0.1:{port}{got[1]}"
-                elif got and got[0] != port:
-                    raise EngineError(
-                        "PORT_MISMATCH",
-                        f"浏览器实际监听 {got[0]}，与分配的 {port} 不一致。请清理残留进程或调整端口池。",
-                    )
+                if got and (got[0] != port or (got[1] and not ws.endswith(got[1]))):
+                    raise EngineError("PORT_MISMATCH", "浏览器登记的调试信息与当前端口不一致。")
             return ws, http_url
         time.sleep(0.3)
     raise EngineError("LAUNCH_TIMEOUT", f"等待 CDP 端口 {port} 就绪超时（{timeout}s）。最后一次错误：{last_err}")
@@ -1123,7 +1152,7 @@ def close_via_cdp(port: int, timeout: float = 4.0) -> bool:
     try:
         r = httpx.get(f"http://127.0.0.1:{port}/json/version", timeout=2.0, trust_env=False)
         ws = r.json().get("webSocketDebuggerUrl")
-        if not ws:
+        if not ws or not local_debug_url(ws, port):
             return False
         import asyncio
 
@@ -1172,19 +1201,14 @@ def terminate(pid: int, grace: int = 6) -> str:
 def pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
-    if IS_WIN:
-        out = run_hidden(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, encoding="utf-8", errors="replace")
-        return str(pid) in (out.stdout or "")
     try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
+        return psutil.Process(pid).status() not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
+    except psutil.NoSuchProcess:
         return False
-    except PermissionError:
-        return True
+    except (psutil.Error, OSError):
+        return True  # 暂时查不到状态不能当作已经退出
 
 
-# ── 健康与磁盘 ────────────────────────────────────────────
 def probe(port: int) -> bool:
     try:
         return httpx.get(f"http://127.0.0.1:{port}/json/version", timeout=2.0, trust_env=False).status_code == 200
@@ -1295,12 +1319,13 @@ def _is_child_process(cmdline: str) -> bool:
 
 def list_browser_processes(profiles_root: Path) -> list[dict[str, Any]]:
     """列出所有以我们的目录为 user-data-dir 的**根**浏览器进程。"""
-    root = str(Path(profiles_root).resolve())
+    root = Path(profiles_root).resolve()
     found: list[dict[str, Any]] = []
 
     if IS_WIN:
         try:
             ps = (
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
                 "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='chromium.exe'\" "
                 "| Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
             )
@@ -1316,7 +1341,7 @@ def list_browser_processes(profiles_root: Path) -> list[dict[str, Any]]:
                 if _is_child_process(cmd):
                     continue
                 udd = _extract_udd(cmd)
-                if udd and str(Path(udd).resolve()).startswith(root):
+                if _profile_path(udd, root):
                     found.append({"pid": int(item["ProcessId"]), "udd": udd, "cmdline": cmd})
         except Exception:
             return []
@@ -1334,11 +1359,11 @@ def list_browser_processes(profiles_root: Path) -> list[dict[str, Any]]:
             continue
         if not raw:
             continue
-        cmdline = raw.replace(b"\x00", b" ").decode("utf-8", "replace")
+        cmdline = subprocess.list2cmdline(raw.decode("utf-8", "replace").split("\x00"))
         if _is_child_process(cmdline):
             continue
         udd = _extract_udd(cmdline)
-        if udd and str(Path(udd).resolve()).startswith(root):
+        if _profile_path(udd, root):
             found.append({"pid": int(entry.name), "udd": udd, "cmdline": cmdline})
     return found
 
@@ -1349,8 +1374,11 @@ def kill_browser_processes(procs: list[dict[str, Any]], grace: int = 3) -> list[
     for p in procs:
         pid = int(p["pid"])
         try:
+            if browser_identity(pid, Path(p["udd"])) is not True:
+                continue
             terminate(pid, grace=grace)
-            handled.append(pid)
+            if not pid_alive(pid):
+                handled.append(pid)
         except Exception:
             pass
     return handled

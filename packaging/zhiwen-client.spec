@@ -93,6 +93,19 @@ hiddenimports = [
     "zw_core.web",
 ]
 
+# 由 GitHub Windows runner 从工作台同款标识绘制多尺寸图标。
+app_icon = None
+if sys.platform == "win32":
+    from zw_core.gui import _make_icon_image
+
+    icon_path = ROOT / "dist" / "zhiwen.ico"
+    icon_path.parent.mkdir(exist_ok=True)
+    _make_icon_image(256).save(icon_path, sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])
+    app_icon = str(icon_path)
+    datas.append((app_icon, "."))
+    hiddenimports += ["pystray._win32"]
+
+
 a = Analysis(
     [str(SRC / "zw_core" / "client.py")],
     pathex=[str(SRC)],
@@ -130,7 +143,7 @@ exe = EXE(  # noqa: F821
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,
+    icon=app_icon,
 )
 
 # macOS 额外打一个 .app 包（双击能开；未签名，首次要右键「打开」）。

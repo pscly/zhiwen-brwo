@@ -33,6 +33,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -123,39 +124,83 @@ def apply_install_defaults(cfg: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
+_CONFIG_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def _config_gate():
+    """桌面、嵌入式服务和第二个客户端进程共用一个读改写临界区。"""
+    with _CONFIG_LOCK, (config_dir() / ".client.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        # 退出时关闭文件，系统即释放锁。不能锁会被原子替换的 client.json 本身。
+        yield
+
+
 def load_config() -> dict[str, Any]:
-    """读客户端配置。文件不存在 → `{}`；文件**存在但读不出来** → 也返回 `{}`，
-    但会把坏文件改名留档。
-
-    ## 为什么坏文件要留档（2026-11-19）
-
-    `ensure_device_id()` 的规则是"配置里没有 device_id 就生成一个新的"。
-    如果 `client.json` 因为编码/写入中断变成坏 JSON，而这里静默返回 `{}`，
-    后果就是：**同一台机器换了机器码**，服务器上多出一台"新设备"，
-    需要重新授权，用户看到的就是"覆盖安装后机器码变了"。
-
-    留一份 `.broken-<时间戳>` 备份，至少能人工救回来，也让这件事**看得见**。
-    """
+    """权限或占用错误不能视为新安装。仅对确认无法解析的文件留档。"""
     p = config_path()
-    if not p.exists():
-        return {}
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (json.JSONDecodeError, OSError):
-        with contextlib.suppress(OSError):
-            p.replace(p.with_name(f"{p.name}.broken-{int(time.time())}"))
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            raise ValueError("配置应为对象")
+        return data
+    except FileNotFoundError:
+        return {}
+    except (UnicodeError, ValueError):
+        p.replace(p.with_name(f"{p.name}.broken-{time.time_ns()}"))
         logging.getLogger("zw.client").warning(
-            "配置文件读不出来，已备份为 %s.broken-*（机器码可能会变，需要在服务器重新授权）", p.name)
+            "配置格式错误，原文件已备份为 %s.broken-*，可能需要在服务器重新授权", p.name)
         return {}
 
 
 def save_config(cfg: dict[str, Any]) -> None:
+    """完整替换。修改个别字段应调用 update_config，避免覆盖别处刚保存的选择。"""
     p = config_path()
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, p)
-    _restrict_file(p)
+    with tempfile.NamedTemporaryFile(dir=p.parent, prefix=".client-", suffix=".tmp",
+                                     delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        _restrict_file(tmp)
+        with tmp.open("w", encoding="utf-8") as out:
+            json.dump(cfg, out, ensure_ascii=False, indent=2)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def update_config(changes: dict[str, Any]) -> dict[str, Any]:
+    with _config_gate():
+        latest = load_config()
+        latest.update(changes)
+        save_config(latest)
+        return latest
+
+
+def saved_shell_access(server: str) -> bool:
+    """用户保存在桌面端的选择只适用于当时连接的服务器。"""
+    saved = load_config()
+    base = normalize_server(server)
+    return bool(base and saved.get("shell_enabled") is True
+                and normalize_server(saved.get("server", "")) == base)
+
+
+def save_connection(server: str, token: str, token_required: bool) -> None:
+    with _config_gate():
+        cfg = load_config()
+        if normalize_server(cfg.get("server", "")) != server:
+            cfg["shell_enabled"] = False
+        cfg.update(server=server, token=token, token_required=token_required)
+        save_config(cfg)
 
 
 def _restrict_file(p: Path) -> None:
@@ -199,6 +244,11 @@ _DEVICE_ID_FALLBACK = {"value": "", "cfg": ""}
 
 
 def ensure_device_id() -> str:
+    with _config_gate():
+        return _ensure_device_id_locked()
+
+
+def _ensure_device_id_locked() -> str:
     """机器码：首次生成，之后一直用。删掉这个文件就等于换了一台"新机器"。
 
     ## 写盘失败不能静默（2026-11-20）
@@ -235,10 +285,10 @@ def ensure_device_id() -> str:
         _DEVICE_ID_FALLBACK["value"] = did
         _DEVICE_ID_FALLBACK["cfg"] = str(config_path())
         logging.getLogger("zw.client").error(
-            "机器码写不进配置文件（%s: %s）—— 本次运行仍用 %s…，"
+            "机器码写不进配置文件（%s: %s）—— 本次运行仍用同一机器码，"
             "但**重启后会变成另一个机器码**，服务器会把它当成新设备，需要重新授权。"
             "请检查配置目录是否可写：%s",
-            type(exc).__name__, exc, did[:16], config_dir(),
+            type(exc).__name__, exc, config_dir(),
         )
         raise
     return did
@@ -259,33 +309,33 @@ def normalize_server(raw: str) -> str:
     接受：`192.168.3.5`、`192.168.3.5:8700`、`http://192.168.3.5:8700/`、`host.domain`。
     不带端口时补 8700（hub 默认端口）。
     """
-    text = (raw or "").strip().rstrip("/")
-    if not text:
-        return ""
-    # 协议大小写不敏感：用户手打 "HTTPS://..." 是常见的
-    low = text.lower()
-    if low.startswith(("http://", "https://")):
-        scheme, rest = low.split("://", 1)[0], text.split("://", 1)[1]
-    else:
-        scheme, rest = "http", text
-    if not rest.strip():
-        # "http://" 这种只有协议没主机名的，不能硬拼成 "http://http:8700"
-        return ""
+    import ipaddress
+    import re
     from urllib.parse import urlsplit
 
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text or any(c.isspace() or ord(c) < 32 or c in "\\?#@" for c in text):
+        return ""
     try:
-        parts = urlsplit(f"{scheme}://{rest}")
-        host = parts.hostname or ""
-        port = parts.port or 8700
+        parts = urlsplit(text if "://" in text else "http://" + text)
+        if (parts.scheme not in ("http", "https") or parts.path.rstrip("/") not in ("", "/panel")
+                or parts.netloc.endswith(":") or not parts.hostname or parts.port == 0):
+            return ""
+        host = parts.hostname
+        if ":" in host:
+            if not re.fullmatch(r"\[[^\]]+\](?::\d+)?", parts.netloc) or "%" in host:
+                return ""
+            host = f"[{ipaddress.IPv6Address(host)}]"
+        elif re.fullmatch(r"[0-9.]+", host):
+            host = str(ipaddress.IPv4Address(host))
+        else:
+            host = host.rstrip(".").encode("idna").decode("ascii")
+            if (len(host) > 253 or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?", part)
+                                      for part in host.split("."))):
+                return ""
+        return f"{parts.scheme}://{host}:{parts.port or 8700}"
     except ValueError:
-        # 端口不是数字等情况
         return ""
-    if not host or host == scheme:
-        return ""
-    # 主机名必须像样：允许字母数字、点、短横、IPv6 的方括号
-    if not any(ch.isalnum() for ch in host):
-        return ""
-    return f"{scheme}://{host}:{port}"
 
 
 # ── 开机自启 ──────────────────────────────────────────────
@@ -428,6 +478,23 @@ def enroll(base: str, device_id: str, token: str = "", app_version: str = "") ->
 
 
 
+def enrollment_state(result: dict[str, Any]) -> str:
+    """Hub 可以用 HTTP 200 返回被拒的设备。只有明确的 active 才算授权。"""
+    code = result.get("code")
+    if code in {"DEVICE_REJECTED", "DEVICE_REVOKED"}:
+        return "rejected" if code == "DEVICE_REJECTED" else "revoked"
+    if not result.get("ok"):
+        return "error"
+    device = result.get("device")
+    status = device.get("status") if isinstance(device, dict) else None
+    return status if status in ("active", "pending", "rejected", "revoked") else "error"
+
+
+def mask_device_id(device_id: str) -> str:
+    """机器码也是访问凭据，界面和诊断采用末尾六位辨认。"""
+    return "•••• " + device_id[-6:] if len(device_id) > 6 else "—"
+
+
 def _app_version() -> str:
     try:
         from zw_core import __version__
@@ -483,6 +550,7 @@ class Heartbeat:
         self.stats_provider = stats_provider
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._wake = threading.Event()
         self.revoked = False
         self.last_ok = 0.0
         self.last_error = ""
@@ -512,24 +580,31 @@ class Heartbeat:
             "error": self.last_error,
         }
 
+    def send_now(self) -> None:
+        self._wake.set()
+
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
 
     def _loop(self) -> None:
-        while not self._stop.wait(self.interval if self.last_ok else 10):
+        while not self._stop.is_set():
+            self._wake.clear()
             extra: dict[str, Any] = {}
             if callable(self.stats_provider):
                 try:
                     extra = self.stats_provider() or {}
                 except Exception:
                     extra = {}
+            if self._stop.is_set():
+                return
             res = heartbeat(self.base, self.device_id, self.token, extra=extra or None)
             if res.get("ok"):
                 self.last_ok = time.time()
                 self.last_error = ""
             else:
                 self.last_error = res.get("error", "")
-                if res.get("code") == "DEVICE_REVOKED":
+                if res.get("code") in ("DEVICE_REVOKED", "DEVICE_REJECTED"):
                     self.revoked = True
                     if callable(self.on_revoked):
                         try:
@@ -537,6 +612,9 @@ class Heartbeat:
                         except Exception:
                             pass
                     return
+            if not self._stop.is_set():
+                self._wake.wait(self.interval if res.get("ok") else 10)
+
 
 
 def _proc_name(pid: int) -> str:
@@ -614,6 +692,7 @@ class LocalCore:
         self.attached_version = ""
         self._connection = ("", "", None)
         self.self_testing = False
+        self.desktop_heartbeat = False
 
     @property
     def live_port(self) -> int:
@@ -636,7 +715,9 @@ class LocalCore:
 
             r = httpx.get(f"http://127.0.0.1:{port}/api/v1/meta", timeout=3, trust_env=False)
             if r.status_code == 200:
-                return str(((r.json() or {}).get("data") or {}).get("version") or "")
+                data = (r.json() or {}).get("data") or {}
+                if data.get("name", "zhiwen-core") == "zhiwen-core":
+                    return str(data.get("version") or "")
         except Exception:  # noqa: BLE001 —— 读不到就当没版本，不影响复用
             pass
         return ""
@@ -710,7 +791,17 @@ class LocalCore:
         return self._health_on(self.live_port)
 
     def start(self, device_id: str = "", hub_url: str = "", hub_token: str | None = None) -> bool:
+        self.error = ""
+        if self.thread and self.thread.is_alive() and not self.attached:
+            if (self.server and not self.server.should_exit and self.is_running()
+                    and self._connection == (device_id, hub_url, hub_token)):
+                return True
+            self.error = "本机服务尚未退出，请稍后重试。"
+            return False
         self._connection = (device_id, hub_url, hub_token)
+        self.actual_port = 0
+        self.attached_version = ""
+        self.attached = False
         # 已在跑（自己之前起的，或用户另开了一个）：复用，不要起第二个。
         #
         # ## 但必须校验版本（2026-11-19 云电脑真机）
@@ -724,18 +815,20 @@ class LocalCore:
         # 所以这里记下对方的版本，不一致就**大声说出来**（GUI 会显示警告 +
         # 「使用当前版本」按钮，见 `take_over`）。
         ports = range(self.port, min(65536, self.port + self.PORT_SCAN))
-        for cand in ports:
+        for cand in (() if self.self_testing else ports):
             # Windows 连接无监听的端口可能要等满 1.5 秒。能独占绑定就说明
             # 这里没有服务。仍然查完剩余端口，避免遗漏上次回退到的实例。
             if self._port_bindable(cand):
                 continue
             if self._health_on(cand):
+                other = self._remote_version(cand)
+                if not other:
+                    continue
                 self.actual_port = cand
                 self.attached = True
                 if cand != self.port:
                     self.error = ""      # 复用一个非首选端口是正常状态，不算错
-                other = self._remote_version(cand)
-                if other and other != __version__:
+                if other != __version__:
                     self.attached_version = other
                     logging.getLogger("zw.client").warning(
                         "复用了一个**旧版本**的本机服务：%s（当前客户端是 %s，端口 %s）。"
@@ -782,6 +875,7 @@ class LocalCore:
 
             _cfg.reset_settings()
             settings = _cfg.get_settings()
+            settings.desktop_heartbeat = self.desktop_heartbeat
             if self.self_testing:
                 settings.engine_auto_install = False
                 settings.host = "127.0.0.1"
@@ -789,13 +883,14 @@ class LocalCore:
                 settings.shell_enabled = False
             if hub_token is not None:
                 settings.hub_token = hub_token
-            if device_id and "ZW_SHELL_ENABLED" not in os.environ:
-                settings.shell_enabled = load_config().get("shell_enabled") is True
+            if device_id and not self.self_testing and "ZW_SHELL_ENABLED" not in os.environ:
+                settings.shell_enabled = saved_shell_access(settings.hub_url)
             from zw_core import db as _db
 
             _db.reset_db()
-        except Exception:
-            pass
+        except Exception as exc:
+            self.error = f"读取本机服务配置失败（{type(exc).__name__}），请检查配置与数据目录。"
+            return False
         # **桌面客户端也要自动准备内核。**
         #
         # 真踩到（2026-11-19，云电脑 0.7.91）：用户双击客户端图标启动，
@@ -897,10 +992,17 @@ class LocalCore:
         if self.server is not None and not self.attached:
             from zw_core.services.manager import stop_leased_browsers
 
-            stop_leased_browsers()
+            failed = stop_leased_browsers()
+            if failed:
+                self.error = f"有 {len(failed)} 个跨机窗口仍在运行，请先手动关闭这些窗口，再重试。"
+                return
+            self.error = ""
             self.server.should_exit = True
             if self.thread and self.thread is not threading.current_thread():
-                self.thread.join(timeout=5)
+                self.thread.join(timeout=10)
+                if self.thread.is_alive():
+                    self.error = "本机服务仍在退出，请稍后重试。"
+                    return
             self.server = None
         self.attached = False
 
@@ -1076,7 +1178,7 @@ def run_cli() -> int:
 
     cfg = load_config()
     print(f"{APP_NAME} 客户端 v{__version__}")
-    print(f"机器码：{ensure_device_id()}")
+    print(f"机器码：{mask_device_id(ensure_device_id())}")
     try:
         interactive = bool(sys.stdin) and sys.stdin.isatty()
     except (AttributeError, ValueError):
@@ -1105,16 +1207,15 @@ def run_cli() -> int:
     if info.get("token_required"):
         token = input("这台服务器要求对接码：").strip()
     res = enroll(base, ensure_device_id(), token, app_version=__version__)
-    if not res.get("ok"):
-        print(f"注册失败：[{res.get('code')}] {res.get('error')}")
+    if enrollment_state(res) not in ("active", "pending"):
+        print("设备未获准接入，请检查服务器地址及设备授权。")
         return 1
     core = LocalCore(port=_resolve_core_port(cfg))
     if not core.start(device_id=ensure_device_id(), hub_url=base, hub_token=token):
         print(f"本机服务启动失败：{core.error}")
         return 1
-    cfg.update({"server": base, "token": token, "device_id": ensure_device_id()})
-    save_config(cfg)
-    print(f"控制台：http://127.0.0.1:{core.port}    （按 Ctrl+C 退出）")
+    save_connection(base, token, bool(info.get("token_required")))
+    print(f"控制台：http://127.0.0.1:{core.live_port}    （按 Ctrl+C 退出）")
     try:
         while True:
             time.sleep(3600)
@@ -1179,7 +1280,46 @@ def _in_ci() -> bool:
     return False
 
 
-def selftest(show_dialog: bool = True) -> int:
+def selftest(show_dialog: bool = True, *, report_lines: list[str] | None = None) -> int:
+    """在独立进程中启动临时服务。父进程不改当前环境变量、数据库或设备身份。"""
+    from zw_core.config import _default_root
+    from zw_core.services.proc import run_hidden
+
+    code = 1
+    try:
+        with tempfile.TemporaryDirectory(prefix="zw-selftest-") as dirname:
+            root = Path(dirname).resolve()
+            # 不继承服务地址、令牌、数据目录、浏览器参数或当前目录的 .env。
+            env = {k: v for k, v in os.environ.items() if not k.startswith("ZW_")}
+            env.update(ZW_CLIENT_HOME=str(root / "client"), ZW_ROOT=str(root / "data"),
+                       ZW_HOST="127.0.0.1", ZW_ENGINE_AUTO_INSTALL="false", ZW_SHELL_ENABLED="false",
+                       ZW_SELFTEST_LOCATIONS=json.dumps([str(config_dir()),
+                                                         os.environ.get("ZW_ROOT") or str(_default_root())]))
+            cmd = [sys.executable]
+            if not getattr(sys, "frozen", False):
+                cmd.extend(["-m", "zw_core.client"])
+                env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+            result = run_hidden([*cmd, "--selftest-probe"], cwd=root, env=env,
+                                timeout=85, stdout=subprocess.DEVNULL, check=False)
+            report = root / "client" / "selftest.txt"
+            if report.is_file():
+                lines = report.read_text(encoding="utf-8").splitlines()
+                code = int(result.returncode != 0)
+                if code and not any("FAIL" in line for line in lines):
+                    lines.append(f"  FAIL  自检进程退出异常（{result.returncode}）")
+            else:
+                lines = [f"  FAIL  自检未能生成报告（退出码 {result.returncode}）"]
+    except subprocess.TimeoutExpired:
+        lines = ["  FAIL  自检超时，请检查本机资源或稍后再试。"]
+    except (OSError, subprocess.SubprocessError) as exc:
+        lines = [f"  FAIL  无法启动独立自检（{type(exc).__name__}），请检查临时目录权限。"]
+    if report_lines is not None:
+        report_lines.extend(lines)
+    _report_selftest(lines, code, show_dialog=show_dialog)
+    return code
+
+
+def _selftest_in_sandbox() -> int:
     """打包/部署后的自检：确认依赖都打进去了、核心功能可用。不依赖图形界面。
 
     这条是给 CI 与"下载后跑不起来"的排查用的：它把客户端真正会用到的东西
@@ -1346,13 +1486,8 @@ def selftest(show_dialog: bool = True) -> int:
         targets = []
         if getattr(_sys, "frozen", False):
             targets.append(("程序目录", Path(_sys.executable).parent))
-        targets.append(("配置目录", config_dir()))
-        try:
-            from zw_core.config import get_settings
-
-            targets.append(("数据目录", Path(get_settings().root)))
-        except Exception:
-            pass
+        home, data = json.loads(os.environ["ZW_SELFTEST_LOCATIONS"])
+        targets.extend([("配置目录", Path(home)), ("数据目录", Path(data))])
         for label, p in targets:
             try:
                 if not str(p).isascii():
@@ -1369,8 +1504,8 @@ def selftest(show_dialog: bool = True) -> int:
         return "；".join(f"{label}={p}" for label, p in targets) or "ok"
 
     warn_check("安装路径为纯英文", _ascii_paths)
-    chk("配置目录可写", lambda: (str(config_dir()), save_config({**load_config(), "selftest": 1}), "ok")[0])
-    chk("机器码生成", lambda: ensure_device_id()[:12] + "…")
+    chk("临时配置读写", lambda: bool(update_config({"selftest": 1}) and load_config()["selftest"]))
+    chk("临时机器码生成", lambda: bool(ensure_device_id()))
     chk("地址规范化", lambda: normalize_server("192.168.3.5") )
 
     lines = [f"{APP_NAME} 客户端自检", ""]
@@ -1388,7 +1523,7 @@ def selftest(show_dialog: bool = True) -> int:
         lines.append(f"全部 {len(checks)} 项通过，但有 {len(warns)} 项警告")
     else:
         lines.append(f"全部 {len(checks)} 项通过")
-    _report_selftest(lines, code, show_dialog=show_dialog)
+    _report_selftest(lines, code, show_dialog=False)
     return code
 
 
@@ -1396,6 +1531,13 @@ def main() -> int:
     from zw_core.console import setup_console
 
     setup_console()
+    if sys.argv[1:] == ["--selftest-probe"]:
+        root = Path.cwd().resolve()
+        if (not root.name.startswith("zw-selftest-") or "ZW_SELFTEST_LOCATIONS" not in os.environ
+                or Path(os.environ.get("ZW_ROOT", "")).resolve() != root / "data"
+                or Path(os.environ.get(CONFIG_DIR_ENV, "")).resolve() != root / "client"):
+            return 2
+        return _selftest_in_sandbox()
     if "--selftest" in sys.argv:
         return selftest()
 
@@ -1460,7 +1602,7 @@ def main() -> int:
             f"详细堆栈已写入：{config_dir() / 'crash.txt'}"
         )
         print(msg, file=sys.stderr or sys.stdout)
-        _report_selftest([msg], 1, show_dialog=False)
+        _report_selftest([msg], 1, show_dialog=True)
         return 1
 
 

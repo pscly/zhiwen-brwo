@@ -560,9 +560,9 @@ def check_upgrade_keeps_ascii_dir(iss: IssScript, rep: Report) -> None:
         problems.append("InstallDelete 里出现了未知的中文路径：" + "; ".join(sorted(unexpected)))
 
     if problems:
-        rep.fail(cid, "升级后仍落在纯英文目录，且清理了旧的中文目录", "；".join(problems))
+        rep.fail(cid, "升级后仍落在纯英文目录，且清理旧空目录", "；".join(problems))
     else:
-        rep.add(cid, "升级后仍落在纯英文目录，且清理了旧的中文目录",
+        rep.add(cid, "升级后仍落在纯英文目录，且清理旧空目录",
                 "UsePreviousAppDir=no、UsePreviousGroup=no，[InstallDelete] 清 3 个旧路径")
 
 
@@ -763,24 +763,16 @@ def check_code(iss: IssScript, rep: Report) -> None:
     else:
         rep.add(cid, "Pascal 里没把 Boolean 函数与数字比较（Reg* 返回 Boolean）")
 
-    # C36：升级时必须能结束掉"占着端口的旧进程"
-    #
-    # 2026-11-22 云电脑实测：客户端不响应 RestartManager，静默安装报
-    # "Some applications could not be shut down" → exit 5 回滚；
-    # 而 Releases 里的**便携版**还会一直占着 8730，导致"装了新版但版本号不变"。
-    # 两种都靠 [Code] 里的 taskkill 解决，这里钉住它别被删掉。
     cid = "C38"
-    # 用 `code_only`（注释剥掉、占位符保留）判定，**不能用 raw_text**：
-    # 我第一版用了 raw_text，结果注释里提到 `zhiwen-client-Windows-x64.exe`
-    # 就让这条检查通过了 —— 删掉真正的 taskkill 也不报警。
-    has_own_kill = "taskkill" in code_only and "MyAppExeName" in code_only
-    has_portable_kill = "zhiwen-client-Windows-x64.exe" in code_only
-    if not (has_own_kill and has_portable_kill):
-        rep.fail(cid, "升级前会结束旧的自身进程与便携版",
-                 "缺少 taskkill 结束 {#MyAppExeName} 或 zhiwen-client-Windows-x64.exe "
-                 "—— 静默安装会因'关不掉应用'回滚，或新版永远抢不到 8730 端口")
+    if ("taskkill" in code_only.lower() or iss.setup.get("CloseApplications", "").lower() != "no"
+            or iss.setup.get("AppMutex") != "ZhiwenClient.Desktop.8A4F2C31"
+            or "FindWindowByWindowName" not in code_only
+            or any(e.get("type", "").lower() not in ("dirifempty", "files")
+                   for e in iss.entries.get("InstallDelete", []))):
+        rep.fail(cid, "升级时保护正在运行的客户端和旧目录文件",
+                 "需要应用互斥量、旧版窗口检查，仅允许清理空目录或指定快捷方式")
     else:
-        rep.add(cid, "升级前会结束旧的自身进程与便携版（装完由 [Run] 拉起新版）")
+        rep.add(cid, "升级保护已有窗口和用户文件")
 
     cid = "C35"
     rep.warn(cid, "[Code] 段的语义只能在 Windows 上用 ISCC 验证",
@@ -798,6 +790,10 @@ def check_runs(iss: IssScript, rep: Report) -> None:
     e = auto[0]
     flags = e.get("flags", "").lower()
     problems = []
+    if len(runs) != 2 or sum("skipifnotsilent" in row.get("flags", "").lower() for row in runs) != 1:
+        problems.append("静默升级必须只启动一次")
+    if any(row.get("check", "") != "ShouldLaunch" for row in runs):
+        problems.append("所有启动入口都应支持 /NOLAUNCH=1")
     if "nowait" not in flags:
         problems.append("缺 nowait（会让安装程序卡住等你关客户端）")
     if "unchecked" in flags:
@@ -937,7 +933,7 @@ CHECKS_HELP = [
     ("C08", "版本号格式合法；与 --version 不一致只告警（/D 会覆盖）"),
     ("C09", f"DefaultDirName={{autopf}}\\{APP_DIR_NAME}（纯英文路径）"),
     ("C36", "所有磁盘路径/文件名纯 ASCII（中文只能出现在显示名里）"),
-    ("C37", "升级不沿用旧目录（UsePreviousAppDir=no）且清理旧中文目录"),
+    ("C37", "升级不沿用旧目录（UsePreviousAppDir=no）且清理旧的中文空目录"),
     ("C10", f"OutputBaseFilename={OUTPUT_BASENAME} 且纯 ASCII"),
     ("C11", "OutputDir 指向仓库根 dist\\"),
     ("C12", "PrivilegesRequired 合法（lowest = 免管理员）"),
@@ -964,7 +960,7 @@ CHECKS_HELP = [
     ("C33", "架构限制 x64 + 64 位安装模式"),
     ("C34", "Pascal 里没把 Boolean 函数当数字比较"),
     ("C35", "[Code] 段的语义只能 Windows 上验证（提示项）"),
-    ("C38", "升级前会结束旧的自身进程与便携版"),
+    ("C38", "升级前要求退出正在运行的客户端，保留旧目录里的文件"),
 ]
 
 

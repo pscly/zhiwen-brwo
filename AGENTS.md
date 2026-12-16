@@ -14,7 +14,7 @@ core/    zw-core：每台电脑一个。管环境、开浏览器、给局域网�
 hub/     zw-hub：一台就够（已部署在 192.168.3.5:8700）。存加密快照 + 跨机租约
 docs/    全中文文档
 scripts/ 部署与自检脚本
-tests/   818 项单元测试（含真起 hub 的同步集成测试）
+tests/   877 项单元测试（含真起 hub 的同步集成测试）
 ```
 
 **它不实现指纹**。指纹由内核提供：`fingerprint-chromium`（`--fingerprint=<种子>`）。
@@ -114,36 +114,29 @@ python scripts/winrun.py -f task.ps1
 | 改包格式 | 提升 `bundle.FORMAT_VERSION`，并在 `docs/06-同步与加密.md` 同步字节表 |
 | 改配置项 | 同时更新 `docs/03-部署指南.md` 的配置表（`.env` 也可配，见 §4.0） |
 
-**提交前必须做**（一条命令跑完全部七项，会自己配好前提条件）：
+**提交前必须做**（一条命令跑完全部十项，会自己配好前提条件）：
 
 ```bash
-bash scripts/check-all.sh                 # 工作区代码：**九项**全绿才算可交付（末尾给总表）
-bash scripts/verify-release.sh v0.8.0     # 发布后：下载产物 → 跑它的 --selftest → 用它起 core 跑完整 e2e
+bash scripts/check-all.sh                 # 工作区代码：**十项**全绿才算可交付（末尾给总表）
+bash scripts/verify-release.sh v0.8.43   # 下载发布文件并核对文件头、长度、GitHub 摘要和发行清单
 ```
 
-> 第二个别省。`check-all.sh` 验的是源码，用户拿到的是 Releases 上的二进制 ——
-> 打包环节出问题（缺库、glibc 版本、路径写错）源码测试完全看不出来。
-> 历史上踩过：ubuntu-latest 打出来的包要求 GLIBC_2.42，在 Ubuntu 22 上直接跑不起来。
->
-> **下载不通时怎么办**：GitHub 对这台机器的下载经常限速/截断（`verify-release.sh`
-> 的大小校验会拦住）。可以直接按 CI 的方式本地打包再验，效果等价：
-> `python -m PyInstaller packaging/zhiwen-client.spec --noconfirm`
-> 然后 `dist/zhiwen-client --selftest` + `dist/zhiwen-client serve` 跑 e2e。
-> 实测：0.7.69 / 0.7.78 的本地打包产物均为 selftest **14 项** +
-> e2e **73 项通过 / 0 失败 / 3 跳过**（0.7.78 那次还额外验了内核接口与
-> `extensions_loadable` 字段在位）。
+Windows x64 成品只在 GitHub 上打包。发布前运行安装、升级、自检和真实浏览器测试。
+发布后由另一个 Windows 运行器从 Release 回下载再实装，开发机用 verify-release.sh 核对同一组文件。
+下载失败时重试并核对摘要，不能拿本地编译结果代替公开附件的验证。
 
 想逐项跑（排错时用）：
 
 ```bash
-.venv/bin/python -m pytest tests -q            # 共 818 项，平台相关跳过以实际报告为准
+.venv/bin/python -m pytest tests -q            # 共 877 项，平台相关跳过以实际报告为准
 .venv/bin/python scripts/e2e-check.py          # 73 通过 / 0 失败 / 3 跳过（配主密码+hub+令牌+批准设备）
-.venv/bin/python scripts/e2e-cross-machine.py  # 30 通过 / 0 失败（两台真机器 + hub）
+.venv/bin/python scripts/e2e-cross-machine.py  # 37 通过 / 0 失败（两套独立 Core 与临时 Hub，本机模拟）
 node scripts/gateway-check.cjs                 # 23 通过 / 0 失败（网关接管）
-node scripts/ui-check.cjs                      # 51 通过 / 0 失败（客户端控制台，含扩展包、内核卡片、库代理显示、远程执行开关）
+node scripts/ui-check.cjs                      # 71 通过 / 0 失败（客户端控制台，含扩展包、内核卡片、库代理显示、远程执行开关）
 ZW_CORE_IP=<本机LAN> ZW_CORE=http://127.0.0.1:8730 ZW_DEVICE_ID=zwd_xxx \
   node scripts/remote-console-check.cjs        # 12 通过 / 0 失败（远程凭机器码进控制台）
-node scripts/console-ui-check.cjs              # 93 通过 / 0 失败（hub 主控台，mock 后端）
+node scripts/console-ui-check.cjs              # 105 通过 / 0 失败（hub 主控台，mock 后端）
+DISPLAY=:78 .venv/bin/python scripts/desktop-check.py  # 19 项工作台操作，独立配置与服务
 DISPLAY=:78 .venv/bin/python scripts/gui-check.py  # 53 通过 / 0 失败（客户端 tkinter GUI，含真改代理、扫描本机、下载内核、默认包开关、远程执行按钮）
 ZW_CHROME=<chrome> .venv/bin/python scripts/tabs-check.py  # 13 通过 / 0 失败（检测页 + 标签恢复）
 ```

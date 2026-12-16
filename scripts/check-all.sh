@@ -42,9 +42,9 @@ ROOT=$(pwd)
 VENV="$ROOT/.venv/bin/python"
 CHROME="${ZW_CHROME:-/opt/bsm-p0/ungoogled-chromium-150.0.7871.186-1-x86_64_linux/chrome}"
 PORT="${CHECK_PORT:-8829}"
-SYNC_PW="${ZW_SYNC_PASSWORD:-CheckAll-SyncPass-2026}"
-TOKEN="${CHECK_TOKEN:-zw_checkall_token_123456}"
-DEV="zwd_checkall0123456789abcdef"
+SYNC_PW="${ZW_SYNC_PASSWORD:-$("$VENV" -c 'import secrets; print(secrets.token_hex(24))')}"
+TOKEN="${CHECK_TOKEN:-$("$VENV" -c 'import secrets; print(secrets.token_hex(24))')}"
+DEV="zwd_checkall$("$VENV" -c 'import secrets; print(secrets.token_hex(8))')"
 TMP=$(mktemp -d /tmp/zw-checkall-XXXXXX)
 PIDFILE="$TMP/core.pid"
 
@@ -85,7 +85,7 @@ cleanup(){
 }
 trap cleanup EXIT
 
-echo "════════ 1/9 单元测试 ════════"
+echo "════════ 1/10 单元测试 ════════"
 # **pytest 不能继承门禁的运行变量**（2026-11-21 实测）。
 #
 # 下面几行 export 的 ZW_ROOT / ZW_PORT / ZW_PORT_POOL_* 是给"自检 core 与
@@ -109,7 +109,7 @@ else
 fi
 
 echo "════════ 起一个自检用 core ════════"
-export ZW_ROOT="$TMP/root" ZW_HOST=0.0.0.0 ZW_PORT="$PORT" ZW_ADMIN_TOKEN="$TOKEN"
+export ZW_CLIENT_HOME="$TMP/client" ZW_ROOT="$TMP/root" ZW_HOST=0.0.0.0 ZW_PORT="$PORT" ZW_ADMIN_TOKEN="$TOKEN"
 export ZW_SHELL_ENABLED=false ZW_CHROME_BIN="$CHROME" ZW_SYNC_PASSWORD="$SYNC_PW"
 export ZW_DEVICE_ID="$DEV"
 # **每个 core 必须用独立端口池**。默认是 22001-22100，而本脚本会同时起两个 core
@@ -139,7 +139,7 @@ done
 if [ -n "$_busy" ]; then
   echo "⚠ 端口池里有端口被占用：$_busy"
   echo "  如果不清理，浏览器可能拿不到调试端口，gateway-check 会以 cookie 断言失败的形式报出来。"
-  echo "  清理办法：pkill -f zw-checkall   （只杀本脚本留下的进程）"
+  echo "  请先核对占用端口的实例，保存工作并正常退出，再重试。"
 fi
 if [ -n "${ZW_HUB_URL:-}" ]; then
   export ZW_HUB_URL ZW_HUB_TOKEN="${ZW_HUB_TOKEN:-}"
@@ -147,18 +147,22 @@ if [ -n "${ZW_HUB_URL:-}" ]; then
 else
   echo "  未配 ZW_HUB_URL → 同步相关项会跳过（表里会注明）"
 fi
-# 端口被上一轮残留的 core 占着时，新起的这个会直接 bind 失败退出 ——
-# 而以前等 20 秒后**不校验**，继续跑 9 项，于是同代码两次跑出两种总表
-# （2026-11-20 审查实测：第一轮 ui-check 红、第二轮 gateway-check 也红，
-#  日志里是 `[Errno 98] address already in use`）。
-# 先把占着这个端口的旧 core 清掉（只清本程序的），再起新的。
-_old=$(ss -lptnH "sport = :$PORT" 2>/dev/null | sed -nE 's/.*pid=([0-9]+).*/\1/p' | head -1)
-if [ -n "${_old:-}" ]; then
-  if ps -p "$_old" -o args= 2>/dev/null | grep -q 'zw_core'; then
-    echo "  端口 $PORT 被上一轮残留的 core（pid ${_old}）占着，先清掉"
-    kill -9 "$_old" 2>/dev/null || true
-    sleep 1
-  fi
+# 同一端口可能已是用户自己的服务，不能静默接入或强制关闭。
+if ! "$VENV" - "$PORT" <<'PYPORT'
+import socket
+import sys
+
+for port in (int(sys.argv[1]), int(sys.argv[1]) + 1):
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("0.0.0.0", port))
+        except OSError:
+            print(f"自检端口 {port} 已占用，请换一个 CHECK_PORT。")
+            sys.exit(1)
+PYPORT
+then
+  exit 1
 fi
 
 nohup "$VENV" -m zw_core.main > "$TMP/core.log" 2>&1 &
@@ -200,7 +204,7 @@ if [ -n "${ZW_HUB_URL:-}" ] && [ -n "${ZW_PANEL_USER:-}" ]; then
     -o /dev/null -w "  批准设备 → %{http_code}\n" 2>/dev/null || true
 fi
 
-echo "════════ 2/9 安装脚本静态检查（纯 Python，几秒）════════"
+echo "════════ 2/10 安装脚本静态检查（纯 Python，几秒）════════"
 # 这一条必须在推送前跑：CI 的 Windows job 会跑它，但本地从来没跑过 ——
 # 0.7.58 就是因为"改了测试里的白名单、忘了改 check-iss.py 里的同一份白名单"
 # 而让 Windows 构建红的。同一个规则写了两遍，是最容易不同步的地方。
@@ -210,7 +214,7 @@ else
   fail "check-iss" "$(echo "$out"|grep -E '^  FAIL'|head -2|tr '\n' ' ')"
 fi
 
-echo "════════ 3/9 单机全能力（e2e-check，真开浏览器）════════"
+echo "════════ 3/10 单机全能力（e2e-check，真开浏览器）════════"
 if out=$(ZW_CORE="http://$LAN:$PORT" ZW_ADMIN_TOKEN="$TOKEN" ZW_SYNC_PASSWORD="$SYNC_PW" \
         "$VENV" scripts/e2e-check.py 2>&1); then
   pass "e2e-check" "$(echo "$out"|grep -E '^通过'|tail -1)"
@@ -218,7 +222,7 @@ else
   fail "e2e-check" "$(echo "$out"|grep -A6 '失败项'|tr '\n' ' '|head -c 200)"
 fi
 
-echo "════════ 4/9 标签页行为（真浏览器）════════"
+echo "════════ 4/10 标签页行为（真浏览器）════════"
 if [ -x "$CHROME" ]; then
   if out=$(ZW_ROOT="$TMP/tabs" ZW_HOST=127.0.0.1 ZW_PORT=$((PORT+1)) ZW_ADMIN_TOKEN= \
             ZW_SHELL_ENABLED=false ZW_CHROME_BIN="$CHROME" \
@@ -232,7 +236,7 @@ else
   skipn "tabs-check" "没有可用的 Chromium（设 ZW_CHROME）"
 fi
 
-echo "════════ 5/9 网关接管 ════════"
+echo "════════ 5/10 网关接管 ════════"
 if command -v node >/dev/null; then
   # 这一项会被前面的步骤"绊一下"：它每次都要**真起一个环境 + 真开浏览器**，
   # 而前一步（tabs-check）刚跑完浏览器、系统里可能还有在退出的进程。
@@ -261,7 +265,7 @@ else
   skipn "gateway-check" "没有 node"
 fi
 
-echo "════════ 6/9 主控台界面（mock 后端）════════"
+echo "════════ 6/10 主控台界面（mock 后端）════════"
 if command -v node >/dev/null; then
   if out=$(node scripts/console-ui-check.cjs 2>&1); then
     pass "console-ui-check" "$(echo "$out"|grep -E '断言通过'|tail -1)"
@@ -272,7 +276,7 @@ else
   skipn "console-ui-check" "没有 node"
 fi
 
-echo "════════ 7/9 客户端控制台（web）════════"
+echo "════════ 7/10 客户端控制台（web）════════"
 if command -v node >/dev/null; then
   if out=$(ZW_CORE="http://127.0.0.1:$PORT" ZW_ADMIN_TOKEN="$TOKEN" \
             node scripts/ui-check.cjs 2>&1); then
@@ -280,7 +284,7 @@ if command -v node >/dev/null; then
   else
     fail "ui-check" "$(detail_of "$out")"
   fi
-  echo "════════ 8/9 远程凭机器码进控制台 ════════"
+  echo "════════ 8/10 远程凭机器码进控制台 ════════"
   # 远程控制台：**从非回环地址**打开，验证"凭机器码进入"。
   # 这是用户需求里独立的一半（本机免令牌是另一半），而 ui-check 只走 127.0.0.1。
   if out=$(ZW_CORE_IP="$LAN" ZW_CORE="http://127.0.0.1:$PORT" ZW_DEVICE_ID="$DEV" \
@@ -293,14 +297,29 @@ else
   skipn "ui-check" "没有 node"
 fi
 
-echo "════════ 9/9 客户端 GUI（tkinter）════════"
+echo "════════ 9/10 客户端 GUI（tkinter）════════"
 if [ "${SKIP_GUI:-0}" = "1" ]; then
   skipn "gui-check" "SKIP_GUI=1"
+  skipn "desktop-check" "SKIP_GUI=1"
 else
   if out=$("$VENV" scripts/gui-check.py --xvfb 2>&1); then
     pass "gui-check" "$(echo "$out"|grep -E '断言通过'|tail -1)"
   else
     fail "gui-check" "$(echo "$out"|grep -E '失败项|断言通过'|tail -1)"
+  fi
+  if [ "$(uname -s)" = "Darwin" ] || [ -n "${DISPLAY:-}" ] || command -v xvfb-run >/dev/null 2>&1; then
+    echo "════════ 10/10 桌面工作台 ════════"
+    desktop_cmd=("$VENV" scripts/desktop-check.py)
+    if [ "$(uname -s)" != "Darwin" ] && [ -z "${DISPLAY:-}" ]; then
+      desktop_cmd=(xvfb-run -a "${desktop_cmd[@]}")
+    fi
+    if out=$("${desktop_cmd[@]}" 2>&1); then
+      pass "desktop-check" "$(echo "$out" | grep -c '^通过   ') 项通过，$(echo "$out" | tail -1)"
+    else
+      fail "desktop-check" "$(echo "$out" | tail -1)"
+    fi
+  else
+    skipn "desktop-check" "缺少桌面或 xvfb-run"
   fi
 fi
 

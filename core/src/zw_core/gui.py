@@ -1,52 +1,12 @@
-"""客户端图形界面。
-
-拆成独立模块的原因：GUI 代码量已经超过"业务逻辑"（探测/注册/心跳/core 启停），
-混在一个文件里改起来容易互相踩。这里只负责画界面与交互，所有网络与进程操作
-都调 client.py 里已有的函数。
-
-## 设计取舍（按"自己每天用"来定）
-
-1. **默认少打扰**：配过一次就自动连，连上直接开控制台；不用每次点按钮。
-2. **但必须有状态可见**：连到哪、机器码、本机几个环境在跑、服务器还剩多久心跳 ——
-   这些常驻显示，而不是塞在日志里。
-3. **失败要能自查**：界面上直接给「自检」按钮，把 `--selftest` 的结果弹出来，
-   不用让用户去命令行。
-4. **关窗口不杀业务**：默认最小化到托盘（浏览器还在跑）。真想退出走「退出」按钮，
-   并明确告诉用户"退出会一并停掉本机服务"。
-5. **托盘不可用时降级**：没有 pystray/系统托盘的环境就退化成普通窗口最小化。
-
-## 三区布局
-
-```
-┌──────────────────────────────────────────────┐
-│ 知纹客户端   v0.3.0        ● 已连接   [设置] │
-├──────────────────────────────────────────────┤
-│ 服务器 192.168.3.5:8700        [断开][重连]  │
-│ 机器码 zwd_xxxx…   [复制]                    │
-├──────────────────────────────────────────────┤
-│ 本机环境  3 个     运行中  1 个              │
-│ 端口池 4/100      磁盘 1.2GB                 │
-├──────────────────────────────────────────────┤
-│ 最近事件（滚动）                              │
-│  …                                            │
-├──────────────────────────────────────────────┤
-│ [打开控制台]  [自检]           [退出]        │
-└──────────────────────────────────────────────┘
-```
-
-首次运行（没配过服务器）时，中间换成"填地址"的表单，其余区域隐藏。
-"""
+"""知纹 Windows 工作台。连接和服务生命周期在后台串行处理，界面只接收当前会话的结果。"""
 
 from __future__ import annotations
 
-import io
-import os
 import sys
 from pathlib import Path
 import threading
 import time
 import webbrowser
-from contextlib import redirect_stdout
 from typing import Any
 
 from zw_core import __version__
@@ -61,19 +21,21 @@ from zw_core.client import (
     apply_install_defaults,
     autostart_enabled,
     enroll,
+    enrollment_state,
+    mask_device_id,
     ensure_device_id,
     load_config,
     normalize_server,
     pick_mono_font,
     pick_ui_font,
     probe_server,
-    save_config,
+    update_config,
+    save_connection,
     selftest,
     set_autostart,
 )
 
-# 托盘支持是可选的：pystray 不在依赖里（Windows 打包也不带它），
-# 所以这里做能力探测，没有就走"最小化窗口"的降级路径。
+# Windows 成品带托盘支持；源码版未安装可选组件时保留任务栏最小化。
 _TRAY_AVAILABLE: bool | None = None
 
 
@@ -118,7 +80,7 @@ def _make_icon_image(size: int = 64) -> Any:
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     pad = max(2, size // 16)
-    d.rounded_rectangle([pad, pad, size - pad, size - pad], radius=size // 5, fill=(91, 157, 255, 255))
+    d.rounded_rectangle([pad, pad, size - pad, size - pad], radius=size // 5, fill=(68, 100, 220, 255))
     # 两条折线组成的 "Z" 形（和网页 favicon 一致，比画中文字体可靠）
     w = max(2, size // 10)
     left, right = size * 0.3, size * 0.7
@@ -126,31 +88,32 @@ def _make_icon_image(size: int = 64) -> Any:
     d.line([(left, top), (right, top)], fill="white", width=w)
     d.line([(right, top), (left, bottom)], fill="white", width=w)
     d.line([(left, bottom), (right, bottom)], fill="white", width=w)
+    d.rectangle([right-w/2, bottom-w/2, right+w/2, bottom+w/2], fill="#53e1bf")
     return img
 
 
 # ── 颜色与字体 ────────────────────────────────────────────
-BG = "#0f1216"
-CARD = "#171b22"
-CARD2 = "#1d222b"
-INK = "#e8ebf2"
-DIM = "#8b93a7"
-FAINT = "#5d6675"
-ACC = "#5b9dff"
-OK = "#3ecf8e"
-WARN = "#ffb020"
-BAD = "#ff6b6b"
-LINE = "#262c37"
+BG = "#0c1221"
+CARD = "#151f33"
+CARD2 = "#21304a"
+INK = "#f2f6ff"
+DIM = "#b9c8e1"
+FAINT = "#98adc9"
+ACC = "#4464dc"
+OK = "#53e1bf"
+WARN = "#ffd087"
+BAD = "#ff999e"
+LINE = "#324460"
 
 
 def _build_style(tk: Any, ttk: Any) -> dict[str, Any]:
     """配置 ttk 样式，返回字体字典。"""
     body = pick_ui_font(tk._default_root, 10)
     small = pick_ui_font(tk._default_root, 9)
-    tiny = pick_ui_font(tk._default_root, 8)
+    tiny = pick_ui_font(tk._default_root, 9)
     title = pick_ui_font(tk._default_root, 14, bold=True)
     bold = pick_ui_font(tk._default_root, 10, bold=True)
-    big = pick_ui_font(tk._default_root, 18, bold=True)
+    big = pick_ui_font(tk._default_root, 15, bold=True)
 
     style = ttk.Style(tk._default_root)
     try:
@@ -167,12 +130,15 @@ def _build_style(tk: Any, ttk: Any) -> dict[str, Any]:
     style.configure("Big.TLabel", background=CARD, foreground=INK, font=big, padding=(0, 1))
     style.configure("CardDim.TLabel", background=CARD, foreground=DIM, font=small, padding=(0, 1))
     style.configure("CardInk.TLabel", background=CARD, foreground=INK, font=body, padding=(0, 1))
-    style.configure("TEntry", fieldbackground="#0b0e12", foreground=INK, insertcolor=INK,
-                    borderwidth=0, font=body)
+    style.configure("TSeparator", background=LINE)
+    style.configure("TEntry", fieldbackground="#0c1629", foreground=INK, insertcolor=INK,
+                    lightcolor=LINE, darkcolor=LINE, bordercolor=LINE, padding=(8, 3), font=body)
+    style.map("TEntry", bordercolor=[("focus", "#8ea6ff")],
+              fieldbackground=[("disabled", CARD2)], foreground=[("disabled", DIM)])
     style.configure("Accent.TButton", background=ACC, foreground="#ffffff", borderwidth=0,
                     font=bold, padding=(14, 8))
     style.map("Accent.TButton",
-              background=[("active", "#6fabff"), ("disabled", "#2b323e")],
+              background=[("active", "#3657c9"), ("disabled", "#2b323e")],
               foreground=[("disabled", "#707a89")])
     style.configure("TButton", background=CARD2, foreground=INK, borderwidth=0,
                     font=body, padding=(11, 7))
@@ -180,7 +146,9 @@ def _build_style(tk: Any, ttk: Any) -> dict[str, Any]:
     style.configure("Ghost.TButton", background=BG, foreground=DIM, borderwidth=0,
                     font=small, padding=(8, 5))
     style.map("Ghost.TButton", background=[("active", CARD)], foreground=[("active", INK)])
-    style.configure("TCheckbutton", background=BG, foreground=INK, font=body)
+    style.configure("TCheckbutton", background=BG, foreground=DIM, font=small,
+                    indicatorbackground=CARD2, indicatorforeground=OK)
+    style.map("TCheckbutton", background=[("active", BG)], foreground=[("active", INK)])
 
     # ── 环境 / 日志面板用的样式 ──
     # 这两块塞在 640 宽的 tab 里，默认按钮的 padding（11,7）太占地，
@@ -194,12 +162,12 @@ def _build_style(tk: Any, ttk: Any) -> dict[str, Any]:
     style.configure("Tiny.TButton", background=CARD2, foreground=INK, borderwidth=0,
                     font=tiny, padding=(9, 4))
     style.map("Tiny.TButton",
-              background=[("active", "#2a3140"), ("disabled", "#1a1f27")],
+              background=[("active", "#31456b"), ("disabled", "#1a1f27")],
               foreground=[("disabled", "#5d6675")])
     style.configure("TinyAccent.TButton", background=ACC, foreground="#ffffff", borderwidth=0,
                     font=tiny, padding=(10, 4))
     style.map("TinyAccent.TButton",
-              background=[("active", "#6fabff"), ("disabled", "#2b323e")],
+              background=[("active", "#3657c9"), ("disabled", "#2b323e")],
               foreground=[("disabled", "#707a89")])
     style.configure("Danger.TButton", background="#3a1f24", foreground=BAD, borderwidth=0,
                     font=tiny, padding=(9, 4))
@@ -207,7 +175,7 @@ def _build_style(tk: Any, ttk: Any) -> dict[str, Any]:
               foreground=[("active", "#ff9a9a")])
     # 日志面板里的勾选框落在卡片底色上，不能沿用 BG 底色的 TCheckbutton
     style.configure("Card.TCheckbutton", background=CARD, foreground=DIM, font=small,
-                    indicatorbackground="#0b0e12", indicatorforeground=ACC)
+                    indicatorbackground="#0c1629", indicatorforeground=ACC)
     style.map("Card.TCheckbutton", background=[("active", CARD)], foreground=[("active", INK)])
     return {"body": body, "small": small, "tiny": tiny, "title": title, "bold": bold,
             "big": big, "mono": MONO_FAMILY}
@@ -241,9 +209,42 @@ def _watchdog_decision(*, core_on: bool, healing: bool, alive: bool,
     return "heal", misses
 
 
+# 与安装器 AppMutex 一致。只约束桌面入口，自检、诊断和命令行仍可单独运行。
+_WINDOWS_MUTEX = "ZhiwenClient.Desktop.8A4F2C31"
+_DESKTOP_HANDLE = None
+
+
+def _already_open() -> bool:
+    """在同一 Windows 会话中，双击第二次只唤回已有工作台。"""
+    global _DESKTOP_HANDLE
+    if sys.platform != "win32" or _DESKTOP_HANDLE is not None:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    handle = kernel.CreateMutexW(None, False, _WINDOWS_MUTEX)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
+        _DESKTOP_HANDLE = handle
+        return False
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user.FindWindowW.restype = wintypes.HWND
+    user.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user.SetForegroundWindow.argtypes = [wintypes.HWND]
+    window = user.FindWindowW(None, f"{APP_NAME} · 客户端")
+    if window:
+        user.ShowWindow(window, 9)  # SW_RESTORE
+        user.SetForegroundWindow(window)
+    return True
+
+
 def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更难读
     """启动图形界面。没有 tkinter 时退回命令行引导，而不是直接崩。"""
-    global _default_root
     try:
         import tkinter as tk
         from tkinter import messagebox, ttk
@@ -256,26 +257,35 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
     # 连命令行兜底模式都进不去（导入期就炸了）。
     from zw_core.gui_profiles import CoreApi, LogPanel, ProfilePanel, Theme
 
-    # 安装器留下的默认值（目前是"允许远程执行"）在这里合并一次。
-    # 必须在 GUI 装配之前做：下面的 shell 开关初值直接读 cfg。
-    cfg = apply_install_defaults(load_config())
-    core = LocalCore(port=_resolve_core_port(cfg))
-
+    if _already_open():
+        return 0
     root = tk.Tk()
+    try:
+        cfg = apply_install_defaults(load_config())
+    except OSError:
+        messagebox.showerror(APP_NAME, "暂时不能读取本机配置，已保留原机器码。请检查配置目录权限，稍后重试。")
+        root.destroy()
+        return 1
+    core = LocalCore(port=_resolve_core_port(cfg))
+    core.desktop_heartbeat = True
+    service_lock = threading.Lock()
     tk._default_root = root
     root.title(f"{APP_NAME} · 客户端")
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        icon_path = Path(sys._MEIPASS) / "zhiwen.ico"
+        if icon_path.is_file():
+            root.iconbitmap(default=str(icon_path))
     # 高度按屏幕算：1366×768 的笔记本上 720 再加标题栏，底部按钮会被任务栏吃掉，
     # 所以封顶在"屏幕高 - 110"。下限 600 保证环境列表至少能看到几行。
-    try:
-        screen_h = int(root.winfo_screenheight())
-    except Exception:
-        screen_h = 900
-    win_h = max(600, min(720, screen_h - 110))
-    root.geometry(f"640x{win_h}")
-    root.minsize(600, 600)
+    screen_h, screen_w = root.winfo_screenheight(), root.winfo_screenwidth()
+    win_h = max(480, min(790, screen_h - 88))
+    win_w = max(600, min(940, screen_w - 64))
+    root.geometry(f"{win_w}x{win_h}")
+    root.minsize(min(720, win_w), min(580, win_h))
     root.configure(bg=BG)
 
-    pick_mono_font(root)
+    global MONO_FAMILY
+    MONO_FAMILY = pick_mono_font(root)
     fonts = _build_style(tk, ttk)
 
     if cjk_font_missing():
@@ -298,7 +308,12 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
     state: dict[str, Any] = {
         "phase": "idle",          # idle | connecting | connected | revoked | error
         "base": cfg.get("server") or "",
-        "device_id": ensure_device_id(),
+        "device_id": "",
+        "connect_seq": 0,
+        "cancel": threading.Event(),
+        "auto": True,
+        "stopping": False,
+        "shell_seq": 0,
         "heartbeat": None,        # Heartbeat 实例
         "core_on": False,
         "events": [],             # [(ts, text, level)]
@@ -309,7 +324,6 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
     token_var = tk.StringVar(value=cfg.get("token") or "")
     addr_hint = tk.StringVar(value="")
     status_text = tk.StringVar(value="未连接")
-    status_color = tk.StringVar(value=FAINT)
     env_total = tk.StringVar(value="—")
     env_running = tk.StringVar(value="—")
     port_used = tk.StringVar(value="—")
@@ -335,12 +349,17 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
     # ── 顶部栏 ──────────────────────────────────────────
     header = ttk.Frame(root, padding=(20, 14, 20, 8))
     header.pack(fill="x")
-    ttk.Label(header, text=f"{APP_NAME} 客户端", style="H.TLabel").pack(side="left")
+    mark = tk.Canvas(header, width=34, height=34, bg=BG, bd=0, highlightthickness=0)
+    mark.pack(side="left", padx=(0, 10))
+    mark.create_polygon(1, 9, 9, 1, 33, 1, 33, 25, 25, 33, 1, 33, fill=ACC)
+    mark.create_line(9, 10, 24, 10, 10, 24, 25, 24, fill=INK, width=3, joinstyle="round")
+    mark.create_rectangle(23, 20, 28, 25, fill=OK, outline="")
+    ttk.Label(header, text=f"{APP_NAME}  浏览器工作台", style="H.TLabel").pack(side="left")
     ttk.Label(header, text=f"v{__version__}", style="Faint.TLabel").pack(side="left", padx=(8, 0))
     hb_text = tk.StringVar(value="")
     hb_label = tk.Label(header, textvariable=hb_text, bg=BG, fg=FAINT, font=fonts["tiny"])
-    hb_label.pack(side="right", padx=(0, 10))
-    badge = tk.Label(header, textvariable=status_text, bg=BG, fg=FAINT, font=fonts["small"])
+    hb_label.pack(side="right", padx=(12, 0))
+    badge = tk.Label(header, textvariable=status_text, bg=CARD2, fg=FAINT, font=fonts["bold"], padx=12, pady=4)
     badge.pack(side="right")
 
     ttk.Separator(root, orient="horizontal").pack(fill="x", padx=20)
@@ -351,77 +370,83 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
 
     # ① 首次配置区
     setup = ttk.Frame(body)
-    ttk.Label(setup, text="连到你的服务器", style="H.TLabel").pack(anchor="w", pady=(0, 4))
-    ttk.Label(setup, text="填服务器地址就行，不需要对接码（除非服务器设了令牌）。",
-              style="Dim.TLabel").pack(anchor="w", pady=(0, 14))
+    ttk.Label(setup, text="连接同步中心", style="H.TLabel").pack(anchor="w", pady=(0, 4))
+    ttk.Label(setup, text="启动时会自动连接上次使用的地址。新电脑需要先在服务器面板允许接入。",
+              style="Dim.TLabel").pack(anchor="w", pady=(0, 12))
 
-    srv_card = ttk.Frame(setup, style="Card.TFrame", padding=14)
+    srv_card = ttk.Frame(setup, style="Card.TFrame", padding=(14, 8))
     srv_card.pack(fill="x")
     ttk.Label(srv_card, text="服务器地址", style="CardDim.TLabel").pack(anchor="w")
     srv_entry = ttk.Entry(srv_card, textvariable=server_var, font=(MONO_FAMILY, 11))
-    srv_entry.pack(fill="x", pady=(5, 0), ipady=7)
-    ttk.Label(srv_card, textvariable=addr_hint, style="Faint.TLabel").pack(anchor="w", pady=(5, 0))
-    addr_hint.set("例如 192.168.3.5:8700    不带端口时默认 8700")
+    srv_entry.pack(fill="x", pady=(5, 0), ipady=3)
+    hint_label = tk.Label(srv_card, textvariable=addr_hint, bg=CARD, fg=DIM, font=fonts["small"],
+                          anchor="w", justify="left", wraplength=620)
+    hint_label.pack(anchor="w", fill="x", pady=(7, 0))
+    srv_card.bind("<Configure>", lambda e: hint_label.configure(wraplength=max(260, e.width - 36)))
+    addr_hint.set("正在读取本机配置…")
 
-    tok_card = ttk.Frame(setup, style="Card.TFrame", padding=14)
+    tok_card = ttk.Frame(setup, style="Card.TFrame", padding=(14, 8))
     ttk.Label(tok_card, text="对接码（这台服务器要求时填写）", style="CardDim.TLabel").pack(anchor="w")
-    ttk.Entry(tok_card, textvariable=token_var, show="•", font=(MONO_FAMILY, 11)).pack(fill="x", pady=(5, 0), ipady=7)
+    tok_entry = ttk.Entry(tok_card, textvariable=token_var, show="•", font=(MONO_FAMILY, 11))
+    tok_entry.pack(fill="x", pady=(5, 0), ipady=4)
 
     # 这台电脑的标识：让用户能一眼把"本机"和服务器面板里的记录对上
-    id_card = ttk.Frame(setup, style="Card.TFrame", padding=14)
+    id_card = ttk.Frame(setup, style="Card.TFrame", padding=(14, 8))
     id_card.pack(fill="x", pady=(10, 0))
     id_row = ttk.Frame(id_card, style="Card.TFrame")
     id_row.pack(fill="x")
     ttk.Label(id_row, text="这台电脑的机器码", style="CardDim.TLabel").pack(side="left")
     ttk.Button(id_row, text="复制", style="Ghost.TButton",
                command=lambda: copy_from_setup()).pack(side="right")
-    id_label = tk.Label(id_card, text=state["device_id"][:32] + "…", bg=CARD, fg=DIM,
-                        font=(MONO_FAMILY, 9))
-    id_label.pack(anchor="w", pady=(5, 4))
-    ttk.Label(id_card, text="服务器面板用它在设备列表里认出这台机器；删掉配置会变新号。",
-              style="Faint.TLabel").pack(anchor="w")
-    ttk.Label(id_card, text="管理面板在：服务器地址 + /panel（连上之后底部也有「服务器面板」按钮）",
-              style="Faint.TLabel").pack(anchor="w", pady=(3, 0))
+    id_label = tk.Label(id_row, text="准备中…", bg=CARD, fg=INK, font=(MONO_FAMILY, 10))
+    id_label.pack(side="left", padx=12)
+    ttk.Label(id_card, text="只显示末六位。完整机器码可用于访问本机服务，请勿公开分享。",
+              style="CardDim.TLabel").pack(anchor="w")
 
     def copy_from_setup() -> None:
+        if not state.get("device_id"):
+            return
         try:
             root.clipboard_clear()
             root.clipboard_append(state["device_id"])
             addr_hint.set("机器码已复制到剪贴板")
         except Exception:
-            addr_hint.set("复制失败，请手动选中上面的机器码")
+            addr_hint.set("无法访问剪贴板，请稍后再试")
 
     setup_btns = ttk.Frame(setup)
-    setup_btns.pack(fill="x", pady=(18, 0))
+    setup_btns.pack(fill="x", pady=(10, 0), before=id_card)
     connect_btn = ttk.Button(setup_btns, text="连接并开始", style="Accent.TButton")
     connect_btn.pack(side="right")
+    connect_btn.state(["disabled"])
+    cancel_btn = ttk.Button(setup_btns, text="取消连接", command=lambda: cancel_connect())
+    defaults_btn = ttk.Button(setup_btns, text="恢复默认地址", style="Ghost.TButton",
+                              command=lambda: server_var.set(DEFAULT_SERVER))
+    defaults_btn.pack(side="left")
 
     # ② 已连接区
     main = ttk.Frame(body)
 
     # 连接信息卡
-    conn_card = ttk.Frame(main, style="Card.TFrame", padding=14)
+    conn_card = ttk.Frame(main, style="Card.TFrame", padding=(14, 8))
     conn_card.pack(fill="x")
     row1 = ttk.Frame(conn_card, style="Card.TFrame")
     row1.pack(fill="x")
     ttk.Label(row1, text="服务器", style="CardDim.TLabel").pack(side="left")
     conn_server = tk.Label(row1, text="—", bg=CARD, fg=INK, font=(MONO_FAMILY, 10))
-    conn_server.pack(side="left", padx=(8, 0))
-    ttk.Button(row1, text="断开", style="Ghost.TButton", command=lambda: disconnect()).pack(side="right")
-    ttk.Button(row1, text="重连", style="Ghost.TButton", command=lambda: reconnect()).pack(side="right", padx=(0, 6))
-    # 服务器面板直连入口：用户不知道面板地址时，不该让他去翻文档
-    ttk.Button(row1, text="服务器面板", style="Ghost.TButton",
-               command=lambda: open_panel()).pack(side="right", padx=(0, 6))
+    conn_server.configure(width=1, anchor="w")
+    conn_server.pack(side="left", fill="x", expand=True, padx=(8, 0))
+    disconnect_btn = ttk.Button(row1, text="断开", style="Tiny.TButton", command=lambda: disconnect())
+    disconnect_btn.pack(side="right")
+    reconnect_btn = ttk.Button(row1, text="重连", style="Tiny.TButton", command=lambda: reconnect())
+    reconnect_btn.pack(side="right", padx=(0, 6))
+    ttk.Button(row1, text="复制机器码", style="Tiny.TButton",
+               command=lambda: copy_device()).pack(side="right", padx=(0, 6))
+    conn_dev = tk.Label(row1, text="—", bg=CARD, fg=DIM, font=(MONO_FAMILY, 9))
+    conn_dev.pack(side="right", padx=(0, 8))
+    banner = tk.Label(conn_card, text="", bg=CARD, fg=WARN, font=fonts["small"], anchor="w",
+                      justify="left", wraplength=640)
 
-    row2 = ttk.Frame(conn_card, style="Card.TFrame")
-    row2.pack(fill="x", pady=(8, 0))
-    ttk.Label(row2, text="机器码", style="CardDim.TLabel").pack(side="left")
-    conn_dev = tk.Label(row2, text="—", bg=CARD, fg=DIM, font=(MONO_FAMILY, 9))
-    conn_dev.pack(side="left", padx=(8, 0))
-    ttk.Button(row2, text="复制", style="Ghost.TButton", command=lambda: copy_device()).pack(side="right")
-
-    # 本机状态
-    stat_card = ttk.Frame(main, style="Card.TFrame", padding=14)
+    stat_card = ttk.Frame(main, style="Card.TFrame", padding=(14, 9))
     stat_card.pack(fill="x", pady=(10, 0))
     grid = ttk.Frame(stat_card, style="Card.TFrame")
     grid.pack(fill="x")
@@ -429,7 +454,8 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
                                       ("端口占用", port_used), ("磁盘", disk_used),
                                       ("内核", engine_text))):
         cell = ttk.Frame(grid, style="Card.TFrame")
-        cell.grid(row=0, column=i, sticky="w", padx=(0, 26))
+        grid.columnconfigure(i, weight=1)
+        cell.grid(row=0, column=i, sticky="w", padx=(0, 6))
         ttk.Label(cell, textvariable=var, style="Big.TLabel").pack(anchor="w")
         ttk.Label(cell, text=label, style="CardDim.TLabel").pack(anchor="w")
     ttk.Label(stat_card, textvariable=engine_note, style="CardDim.TLabel").pack(anchor="w", pady=(5, 0))
@@ -441,7 +467,7 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
     tabs = ttk.Notebook(main)
     tabs.pack(fill="both", expand=True, pady=(10, 0))
 
-    api = CoreApi(port=core.port)
+    api = CoreApi(port=core.live_port)
     theme = Theme(bg=BG, card=CARD, card2=CARD2, ink=INK, dim=DIM, faint=FAINT,
                   acc=ACC, ok=OK, warn=WARN, bad=BAD, line=LINE)
 
@@ -449,9 +475,9 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
         """「复制诊断信息」要的那几个值（版本/设备号/服务地址/端口）。"""
         return {
             "version": __version__,
-            "device_id": state.get("device_id") or "",
+            "device_id": mask_device_id(state.get("device_id") or ""),
             "server": state.get("base") or "",
-            "core_port": core.port,
+            "core_port": core.live_port,
         }
 
     def core_ready() -> bool:
@@ -487,19 +513,26 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
             return
         if current == tabs.index(profiles_panel):
             profiles_panel.refresh(force=True)
-        else:
+        elif current == tabs.index(log_panel):
             log_panel.refresh(force=True)
 
     tabs.bind("<<NotebookTabChanged>>", on_tab_changed)
 
+    def find_profile(_event: Any) -> None:
+        if state.get("core_on") and not profiles_panel._typing():
+            tabs.select(profiles_panel)
+            profiles_panel.focus_search()
+
+    root.bind("<Control-f>", find_profile)
+
     # 客户端自己事件流（连没连上、注册失败、环境操作的原因都在这里）。
     # 高度固定 5 行：它是常驻的"最近发生了什么"，不该把列表区挤掉。
-    ev_card = ttk.Frame(main, style="Card.TFrame", padding=(14, 10))
-    ev_card.pack(fill="x", pady=(10, 0))
+    ev_card = ttk.Frame(tabs, style="Card.TFrame", padding=(14, 10))
+    tabs.add(ev_card, text="连接记录")
     ttk.Label(ev_card, text="最近事件", style="CardDim.TLabel").pack(anchor="w", pady=(0, 6))
     ev_wrap = tk.Frame(ev_card, bg=CARD)
     ev_wrap.pack(fill="both", expand=True)
-    ev_text = tk.Text(ev_wrap, bg="#0b0e12", fg=DIM, bd=0, highlightthickness=0,
+    ev_text = tk.Text(ev_wrap, bg="#0c1629", fg=DIM, bd=0, highlightthickness=0,
                       font=(MONO_FAMILY, 9), wrap="word", state="disabled", height=5)
     ev_scroll = tk.Scrollbar(ev_wrap, command=ev_text.yview, bd=0, width=8)
     ev_text.configure(yscrollcommand=ev_scroll.set)
@@ -510,6 +543,9 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
 
     def render_events() -> None:
         try:
+            if state["events"]:
+                _, event, kind = state["events"][-1]
+                event_line.configure(text=event.splitlines()[0][:110], fg={"ok": OK, "warn": WARN, "bad": BAD}.get(kind, DIM))
             ev_text.configure(state="normal")
             ev_text.delete("1.0", "end")
             for stamp, text, level in state["events"][-120:]:
@@ -525,7 +561,7 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
     # 原来「退出」会被挤到窗口外（截图里根本看不到），用户只能去关窗口。
     # 第一行放动作按钮，第二行放两个开关；「退出」先 pack(side="right")，
     # pack 是按顺序分配空间的，先要的永远拿得到位置。
-    footer = ttk.Frame(root, padding=(20, 10, 20, 14))
+    footer = ttk.Frame(root, padding=(20, 0, 20, 12))
     footer.pack(fill="x", side="bottom")
     quit_btn = ttk.Button(footer, text="退出", command=lambda: do_quit())
     quit_btn.pack(side="right")
@@ -541,8 +577,10 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
     self_btn.pack(side="left", padx=(8, 0))
     panel_btn = ttk.Button(action_row, text="服务器面板", command=lambda: open_panel())
     panel_btn.pack(side="left", padx=(8, 0))
-    panel_btn.state(["disabled"])
+    panel_btn.state(["!disabled"])
 
+    event_line = tk.Label(action_row, font=fonts["tiny"], anchor="w", bg=BG, fg=DIM, width=1)
+    event_line.pack(side="left", fill="x", expand=True, padx=12)
     toggle_row = ttk.Frame(footer)
     toggle_row.pack(fill="x", pady=(6, 0))
 
@@ -565,52 +603,83 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
                                command=toggle_autostart)
     auto_chk.pack(side="left")
 
-    def toggle_shell() -> None:
-        """仅在本机选择是否允许远程执行。"""
-        want = bool(state.get("shell_var").get())
-        try:
-            import httpx
-
-            with httpx.Client(timeout=10, trust_env=False) as c:
-                r = c.post(
-                    f"http://127.0.0.1:{core.live_port}/api/v1/shell/enable",
-                    json={"enabled": want},
-                    headers={"Authorization": f"Bearer {os.environ.get('ZW_ADMIN_TOKEN', '')}"},
-                )
-            if r.status_code == 200:
-                log("远程命令行已" + ("开启" if want else "关闭（服务器无法再执行命令）"),
-                    "ok" if want else "warn")
-            else:
-                log(f"切换失败：HTTP {r.status_code}", "bad")
-                state["shell_var"].set(not want)
-                return
-        except Exception as exc:
-            if state.get("core_on"):
-                state["shell_var"].set(not want)
-                log("无法确认远程执行开关，操作未生效，请检查本机服务", "bad")
-                return
-            # 本机服务还没起来是常见情况：此时只记住选择，连上后生效
-            log(f"开关已记录，连上后生效（{type(exc).__name__}）", "info")
-        cfg["shell_enabled"] = want
-        save_config(cfg)
-
-    # 远程执行默认关闭，覆盖安装沿用本机选择。
     state["shell_var"] = tk.BooleanVar(value=(cfg.get("shell_enabled") is True))
 
     def render_shell_btn() -> None:
         on = bool(state["shell_var"].get())
         shell_btn.configure(text=f"远程执行：{'已开启' if on else '已关闭'}")
-        # 关掉是"能力被收回"，用危险色提醒；开着用普通样式，不喧宾夺主
-        shell_btn.configure(style="Danger.TButton" if not on else "TButton")
+        shell_btn.configure(style="Danger.TButton" if on else "Tiny.TButton")
+        enabled = state.get("core_on") and not state.get("shell_busy") and (on or state.get("approved"))
+        shell_btn.state(["!disabled" if enabled else "disabled"])
+
+    def toggle_shell(want: bool) -> None:
+        """只通过已连接的本机服务切换，收到实况和保存结果后再更新界面。"""
+        if not state.get("core_on") or state.get("shell_busy") or (want and not state.get("approved")):
+            return
+        state["shell_busy"] = True
+        state["shell_seq"] += 1
+        seq = state["shell_seq"]
+        service = CoreApi(port=core.live_port)
+        shell_btn.state(["disabled"])
+        shell_btn.configure(text="正在确认设置…")
+
+        def work() -> dict[str, Any]:
+            ok, data, _ = service.call("POST", "/api/v1/shell/enable", json_body={"enabled": want}, timeout=12)
+            return data if ok and isinstance(data, dict) else {}
+
+        def done(data: dict[str, Any]) -> None:
+            if seq != state["shell_seq"]:
+                return
+            state["shell_busy"] = False
+            state["shell_seq"] += 1
+            if data.get("enabled") is want:
+                state["shell_var"].set(want)
+                if state.get("heartbeat"):
+                    state["heartbeat"].send_now()
+                if data.get("persisted") is True:
+                    cfg["shell_enabled"] = want
+                    log("远程执行已开启" if want else "远程执行已关闭", "warn" if want else "ok")
+                else:
+                    log("本次设置已生效，但未保存。请检查配置目录权限。", "warn")
+                    messagebox.showwarning(APP_NAME, "本次设置已生效，但未能保存。重启后可能恢复之前的设置。")
+            else:
+                log("无法确认远程执行状态，正在重新读取。", "bad")
+                messagebox.showwarning(APP_NAME, "本机服务没有确认设置，请检查状态后再试。")
+            render_shell_btn()
+            refresh_stats()
+
+        run_bg(work, done)
 
     def on_shell_btn() -> None:
-        state["shell_var"].set(not bool(state["shell_var"].get()))
-        toggle_shell()
-        render_shell_btn()
+        want = not bool(state["shell_var"].get())
+        if want and not messagebox.askyesno("开启远程执行", "这会允许已连接的服务器在本机执行命令。"
+                                              "请确认你信任这台服务器。\n\n是否开启？", default="no"):
+            return
+        toggle_shell(want)
 
     shell_btn = ttk.Button(toggle_row, text="远程执行：已关闭", command=on_shell_btn)
     shell_btn.pack(side="left", padx=(14, 0))
     render_shell_btn()
+
+    auto_console = tk.BooleanVar(value=cfg.get("open_console_on_start", True))
+
+    def change_console_preference() -> None:
+        checked = auto_console.get()
+        console_chk.state(["disabled"])
+
+        def done(res: dict[str, Any]) -> None:
+            console_chk.state(["!disabled"])
+            if res.get("open_console_on_start") is checked:
+                cfg["open_console_on_start"] = checked
+            else:
+                auto_console.set(not checked)
+                log("无法保存自动打开控制台的选择，请检查配置目录权限。", "bad")
+
+        run_bg(lambda: update_config({"open_console_on_start": checked}), done)
+
+    console_chk = ttk.Checkbutton(toggle_row, text="连接后打开控制台", variable=auto_console,
+                                  command=change_console_preference)
+    console_chk.pack(side="left", padx=(14, 0))
 
     # pack 是**按顺序**分配空间的：body 带 expand=True，先 pack 就会把剩余空间
     # 全吃光，底部栏被排到窗口下沿之外 —— 640×720 下整行按钮（含「退出」）
@@ -637,26 +706,23 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
             main.pack(fill="both", expand=True)
 
     # ── 动作 ────────────────────────────────────────────
+    def open_url(url: str) -> None:
+        def done(result: Any) -> None:
+            if result is not True:
+                messagebox.showinfo(APP_NAME, f"未能自动打开，请在浏览器中访问\n\n{url}")
+        run_bg(lambda: webbrowser.open(url), done)
+
     def open_console() -> None:
-        webbrowser.open(f"http://127.0.0.1:{core.port}")
+        if state.get("core_on"):
+            open_url(f"http://127.0.0.1:{core.live_port}")
 
     def open_panel() -> None:
-        """打开服务器端管理面板（就是那个能踢设备的面板）。"""
-        base = state.get("base") or normalize_server(server_var.get().strip())
+        base = state.get("base") if state.get("core_on") else normalize_server(server_var.get())
         if not base:
-            messagebox.showinfo(APP_NAME, "还没连上服务器。先在下面填服务器地址并连接。")
+            addr_hint.set("请先填写有效的服务器地址。")
+            srv_entry.focus_set()
             return
-        url = base.rstrip("/") + "/"
-        try:
-            webbrowser.open(url)
-            log(f"已在浏览器打开服务器面板：{url}", "ok")
-        except Exception as exc:
-            log(f"打开面板失败：{exc}", "warn")
-            messagebox.showinfo(
-                "服务器面板",
-                f"自动打开失败，请手动在浏览器里访问：\n\n{url}\n\n"
-                f"登录名与密码在服务器上的 /opt/zhiwen-hub/.env 里（ZW_PANEL_USER / ZW_PANEL_PASSWORD）。",
-            )
+        open_url(base.rstrip("/") + "/")
 
     def copy_device() -> None:
         try:
@@ -667,25 +733,28 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
             log(f"复制失败：{exc}", "warn")
 
     def run_selftest() -> None:
-        """界面上直接跑自检，结果弹窗显示（不用开命令行）。"""
-        try:
-            log("正在自检 …")
-            root.update_idletasks()
-            buf: list[str] = []
-            with redirect_stdout(io.StringIO()) as f:
-                code = selftest(show_dialog=False)
-            out = f.getvalue()
-            lines = [ln for ln in out.splitlines() if ln.strip() and "报告已保存" not in ln]
-            buf.extend(lines)
-            text = "\n".join(buf) or ("自检通过" if code == 0 else "自检失败（详情见配置目录的 selftest.txt）")
-            log("自检通过" if code == 0 else "自检有问题，看弹窗", "ok" if code == 0 else "bad")
-            if code == 0:
-                messagebox.showinfo("自检结果", text)
-            else:
-                messagebox.showerror("自检结果", text)
-        except Exception as exc:
-            log(f"自检异常：{exc}", "bad")
-            messagebox.showerror("自检异常", f"{type(exc).__name__}: {exc}")
+        if state.get("testing"):
+            return
+        state["testing"] = True
+        self_btn.state(["disabled"])
+        self_btn.configure(text="自检中…")
+        log("正在独立检查本机服务和依赖…")
+
+        def work() -> dict[str, Any]:
+            lines: list[str] = []
+            code = selftest(show_dialog=False, report_lines=lines)
+            return {"code": code, "report": "\n".join(lines)}
+
+        def done(result: dict[str, Any]) -> None:
+            state["testing"] = False
+            self_btn.state(["!disabled"])
+            self_btn.configure(text="自检")
+            ok = result.get("code") == 0
+            log("自检通过" if ok else "自检未通过，请查看报告", "ok" if ok else "bad")
+            alert = messagebox.showinfo if ok else messagebox.showerror
+            alert("自检结果", result.get("report") or "自检未能完成，请检查临时目录权限。")
+
+        run_bg(work, done)
 
     def refresh_stats() -> None:
         """刷本机统计与心跳健康度。取不到就显示 —。
@@ -716,17 +785,19 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
         if state.get("stats_loading"):
             return
         port = core.live_port
+        seq, toggle_seq = state["connect_seq"], state["shell_seq"]
+        service = CoreApi(port=port)
 
         def read_stats() -> dict[str, Any]:
             # LocalCore 只有 stats()，没有 engine()。用现有 CoreApi 访问真实端口，
             # 并在后台读内核状态，避免 Windows 版本资源读取阻塞 Tk 主线程。
-            _, st, _ = api.stats()
-            _, eng, _ = api.call("GET", "/api/v1/engine", timeout=10)
+            _, st, _ = service.stats()
+            _, eng, _ = service.call("GET", "/api/v1/engine", timeout=10)
             return {"stats": st, "engine": eng}
 
         def show_stats(data: dict[str, Any]) -> None:
             state["stats_loading"] = False
-            if port != core.live_port:
+            if port != core.live_port or seq != state["connect_seq"]:
                 return
             st = data.get("stats") if state["core_on"] else None
             eng = data.get("engine") if state["core_on"] else None
@@ -739,7 +810,8 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
                 port_used.set("—")
                 disk_used.set("—")
                 return
-            if isinstance(st.get("shell_enabled"), bool):
+            if (isinstance(st.get("shell_enabled"), bool) and not state.get("shell_busy")
+                    and toggle_seq == state["shell_seq"]):
                 state["shell_var"].set(st["shell_enabled"])
                 render_shell_btn()
             env_total.set(str(st.get("profiles", "—")))
@@ -774,43 +846,56 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
     state["core_healing"] = False
 
     def watch_core() -> None:
-        try:
-            alive = bool(core.is_running())
-        except Exception:
-            alive = False           # 探测本身抛异常 = 当作不通，但要连续两次才动手
-        action, misses = _watchdog_decision(
-            core_on=bool(state.get("core_on")),
-            healing=bool(state.get("core_healing")),
-            alive=alive,
-            misses=int(state.get("core_miss") or 0),
-        )
-        state["core_miss"] = misses
-        if action in ("skip", "ok", "wait"):
-            return              # 单次抖动不重启（避免误判把好的服务干掉）
-        state["core_healing"] = True
-        log("本机服务没响应，正在自动重启 …", "warn")
+        """探活也会等待 TCP 超时。一个会话至多有一个检查或恢复任务。"""
+        if (not state.get("core_on") or state.get("core_healing") or state.get("checking")
+                or state.get("phase") in ("connecting", "revoked") or state.get("stopping")):
+            return
+        state["checking"] = True
+        seq, cancel = state["connect_seq"], state["cancel"]
+        base, token = state["base"], token_var.get().strip()
 
-        def work() -> dict:
-            okk = core.start(device_id=state.get("device_id", ""),
-                             hub_url=state.get("base", ""), hub_token=cfg.get("token", ""))
-            return {"ok": okk, "err": core.error}
+        def checked(alive: Any) -> None:
+            if seq != state.get("connect_seq"):
+                return
+            state["checking"] = False
+            action, misses = _watchdog_decision(
+                core_on=bool(state.get("core_on")),
+                healing=bool(state.get("core_healing")),
+                alive=alive is True, misses=int(state.get("core_miss") or 0))
+            state["core_miss"] = misses
+            if action in ("skip", "ok", "wait"):
+                if action == "ok" and state.pop("service_failed", False):
+                    show_access()
+                return
+            state["core_healing"] = True
+            log("本机服务连续两次没有响应，正在恢复…", "warn")
+            run_bg(work, done)
 
-        def done(res: dict) -> None:
+        def work() -> dict[str, Any]:
+            with service_lock:
+                if cancel.is_set():
+                    return {}
+                ok = core.start(device_id=state["device_id"], hub_url=base, hub_token=token)
+                return {"ok": ok, "err": core.error}
+
+        def done(res: dict[str, Any]) -> None:
+            if seq != state.get("connect_seq"):
+                return
             state["core_healing"] = False
             state["core_miss"] = 0
+            state["service_failed"] = not res.get("ok")
             if res.get("ok"):
-                state["core_on"] = True
-                log(f"本机服务已自动恢复（端口 {core.live_port}）", "ok")
-                if state.get("base"):
-                    start_heartbeat(state["base"], token_var.get().strip(),
-                                    int(state.get("hb_interval") or 60))
+                api.port = core.live_port
+                log(f"本机服务已恢复（端口 {core.live_port}）", "ok")
+                start_heartbeat(base, token, int(state.get("hb_interval") or 60))
+                show_access()
                 refresh_stats()
                 profiles_panel.refresh(force=True)
             else:
-                log(f"自动重启失败：{res.get('err') or ''}", "bad")
-                set_phase("error", "本机服务未运行")
+                log(f"暂时未能恢复：{res.get('err') or '请检查本机服务'}", "bad")
+                set_phase("error", "本机服务无响应")
 
-        run_bg(work, done)
+        run_bg(core.is_running, checked)
 
     def tick() -> None:
         """统一的 5 秒刷新节拍：统计 + 环境列表 + 事件。
@@ -849,7 +934,7 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
             return {
                 "core_alive": False,
                 "core_error": str(getattr(core, "error", "") or "")[:500],
-                "core_port": int(getattr(core, "port", 0) or 0),
+                "core_port": int(getattr(core, "live_port", 0) or 0),
                 "shell_enabled": False,
             }
         # 告诉服务器"从哪能连到我这台机器"。
@@ -904,9 +989,10 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
             core_base = ""
         return {
             "core_alive": True,
+            "autostart": autostart_enabled(),
             "core_error": "",
             "core_port": int(core.live_port),
-            "core_base": core_base,
+            "core_base": core_base or base,
             "inventory": inv,
             "profiles": int(st.get("profiles") or 0),
             "running": int(st.get("running") or 0),
@@ -926,29 +1012,36 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
         state["hb_interval"] = int(interval or 60)
         hb = Heartbeat(base, state["device_id"], token, interval=state["hb_interval"],
                        stats_provider=local_summary)
-        hb.on_revoked = lambda: root.after(0, on_revoked)
-        hb.start()
+        hb.on_revoked = lambda: root.after(0, lambda: on_revoked() if state.get("heartbeat") is hb else None)
         state["heartbeat"] = hb
+        hb.start()
 
     def on_revoked() -> None:
-        set_phase("revoked", "已被服务器移除")
-        log("这台电脑已被服务器踢下线：同步与注册会失败，本机浏览器仍可继续用。", "bad")
-        try:
-            messagebox.showwarning(
-                "已被踢下线",
-                "这台电脑已被服务器端「踢下线」。\n\n"
-                "本机已经开着的浏览器还能继续用，但同步、注册都会失败。\n\n"
-                "请联系管理员在服务器管理面板里恢复这台设备，然后点「重连」。",
-            )
-        except Exception:
-            pass
+        state["approved"] = False
+        state["cancel"].set()
+        hb = state.pop("heartbeat", None)
+        if hb is not None:
+            hb.stop()
+        set_phase("revoked", "设备未获授权")
+        notify("请在服务器面板重新允许这台电脑，然后点击「重连」。同步已暂停。", BAD)
+        log("服务器拒绝或移除了这台电脑。", "bad")
+        render_shell_btn()
 
-    def log_bg(text: str, level: str = "info") -> None:
-        """后台线程专用的日志：`log()` 会动控件，必须排队回主线程再调。"""
-        try:
-            root.after(0, lambda: log(text, level))
-        except Exception:
-            pass
+    def notify(message: str = "", color: str = WARN) -> None:
+        if message:
+            banner.configure(text=message, fg=color)
+            banner.pack(fill="x", pady=(6, 0))
+        else:
+            banner.pack_forget()
+
+    def show_access() -> None:
+        if state.get("approved"):
+            set_phase("connected", "已连接")
+            notify()
+        else:
+            set_phase("pending", "等待服务器授权")
+            notify("新设备待审核。请打开「服务器面板」，在设备列表中允许这台电脑。授权后这里会自动更新。")
+        render_shell_btn()
 
     def run_bg(fn, done) -> None:
         """后台线程跑 `fn()`，结果回 Tk 主线程交给 `done()`。
@@ -979,340 +1072,328 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
 
         threading.Thread(target=work, daemon=True).start()
 
+    def new_attempt() -> tuple[int, threading.Event]:
+        state["cancel"].set()
+        state["cancel"] = threading.Event()
+        state["connect_seq"] += 1
+        state.update(checking=False, core_healing=False, core_miss=0, service_failed=False)
+        return state["connect_seq"], state["cancel"]
+
+    def connecting(busy: bool) -> None:
+        mode = ["disabled"] if busy else ["!disabled"]
+        for control in (connect_btn, reconnect_btn, srv_entry, tok_entry, defaults_btn):
+            control.state(mode)
+        if busy:
+            cancel_btn.pack(side="right", padx=8)
+        else:
+            cancel_btn.pack_forget()
+
+    def cancel_connect() -> None:
+        if state.get("phase") != "connecting":
+            return
+        new_attempt()
+        connecting(False)
+        set_phase("idle", "已取消连接")
+        addr_hint.set("可修改地址后重新连接。")
+        log("已取消连接。")
+
     def connect() -> None:
-        """点「连接并开始」/ 启动时自动连接。
-
-        ## 为什么整段都挪到后台线程（2026-11-19 修）
-
-        用户反馈"每次打开都会无响应几秒钟"。原因就在这里：这个函数原来**全在
-        Tk 主线程**上跑，其中三步都是秒级阻塞 ——
-
-          1. `probe_server(base)`  网络往返；服务器不通时要等超时
-          2. `enroll(...)`         又一次网络往返
-          3. `core.start(...)`     起 uvicorn 并**轮询等它就绪**（本机量到 1215ms，
-                                   Windows 过杀软扫描更久）
-
-        而启动时还会 `root.after(200, connect)` 自动连一次，于是每次打开都要
-        卡住整个界面好几秒 —— 窗口变白、标题栏「无响应」。
-
-        现在：阻塞三步放后台，界面立刻能响应；结果回主线程再改控件。
-        """
-        state["stop_watch"] = False
-        state["approval_thread"] = None
-        raw = server_var.get().strip()
-        base = normalize_server(raw)
+        """同一时刻只处理一次连接。重连同一服务器时保留现有浏览器和本机服务。"""
+        if (state.get("phase") == "connecting" or state["stopping"]
+                or state.get("shell_busy") or not state["device_id"]):
+            return
+        state["auto"] = False
+        base = normalize_server(server_var.get())
         if not base:
-            addr_hint.set("地址不能为空。例如 192.168.3.5:8700")
+            hint_label.configure(fg=BAD)
+            addr_hint.set("请填写有效的 IP 或域名，例如 192.168.3.5:8700。地址中请勿包含密码或参数。")
             srv_entry.focus_set()
             return
+        reuse = bool(state.get("core_on"))
+        if reuse and base != state["base"]:
+            return
+        seq, cancel = new_attempt()
+        token = token_var.get().strip()
+        connecting(True)
         set_phase("connecting", "连接中…")
+        hint_label.configure(fg=DIM)
+        addr_hint.set(f"正在检查 {base}，可随时取消。")
         log(f"正在连接 {base}")
-        connect_btn.state(["disabled"])
-        root.update_idletasks()          # 先把"连接中…"画出来，再进后台
-
-        # **超时兜底**：后台线程卡住时不能让界面永远停在"连接中…"。
-        #
-        # `probe_server` / `enroll` / `core.start` 都会阻塞；虽然各有自己的超时，
-        # 但一旦哪个环节真的挂死（DNS、半开连接、uvicorn 卡在 startup），
-        # 界面就一直是"连接中…"，用户只能强杀进程 —— 看起来就是"客户端坏了"。
-        #
-        # 120 秒（`core.start` 自己的就绪等待是 45 秒，加网络往返留足余量），
-        # 超时后切到明确错误态并允许重试。
-        state["connect_seq"] = int(state.get("connect_seq") or 0) + 1
-        _seq = state["connect_seq"]
 
         def _watchdog(seq: int) -> None:
             if state.get("connect_seq") != seq:
-                return                     # 已经重连过，这轮看护作废
+                return
             if state.get("phase") == "connecting":
+                new_attempt()
                 set_phase("error", "连接超时")
-                log("连接超过 120 秒没有结果，已中止等待。可以点「连接并开始」重试，"
-                    "或检查服务器地址 / 本机端口是否被占用。", "bad")
-                try:
-                    connect_btn.state(["!disabled"])
-                except Exception:
-                    pass
+                msg = "连接超时，请检查服务器地址和本机端口后重试。"
+                addr_hint.set(msg)
+                if reuse:
+                    notify(msg)
+                log(msg, "bad")
+                connect_btn.state(["!disabled"])
+                connecting(False)
 
-        try:
-            root.after(120_000, lambda: _watchdog(_seq))
-        except Exception:
-            pass
-
-        token = token_var.get().strip()
+        root.after(120_000, lambda: _watchdog(seq))
 
         def work() -> dict[str, Any]:
             info = probe_server(base)
+            if cancel.is_set():
+                return {}
             if not info.get("ok"):
                 return {"phase": "probe_failed", "info": info}
             if info.get("token_required") and not token:
                 return {"phase": "need_token", "info": info}
-            log_bg("正在注册这台电脑 …")
             res = enroll(base, state["device_id"], token, app_version=__version__)
-            if not res.get("ok"):
+            access = enrollment_state(res)
+            if cancel.is_set():
+                return {}
+            if access not in ("active", "pending"):
                 return {"phase": "enroll_failed", "res": res, "info": info}
-            log_bg("正在启动本机浏览器服务 …")
-            ok = core.start(device_id=state["device_id"], hub_url=base, hub_token=token)
+            with service_lock:
+                if cancel.is_set():
+                    return {}
+                keep = reuse and core.is_running()
+                ok = keep or core.start(device_id=state["device_id"], hub_url=base, hub_token=token)
+                saved = True
+                if ok and not cancel.is_set():
+                    try:
+                        save_connection(base, token, bool(info.get("token_required")))
+                    except OSError:
+                        saved = False
+                if cancel.is_set():
+                    if not reuse:
+                        core.stop()
+                    return {}
             return {"phase": "started" if ok else "core_failed",
-                    "res": res, "info": info}
+                    "res": res, "info": info, "saved": saved}
 
-        run_bg(work, lambda out: on_connect_done(base, token, out))
+        def finish(out: dict[str, Any]) -> None:
+            if seq != state.get("connect_seq") or cancel.is_set():
+                return
+            connecting(False)
+            on_connect_done(base, token, out)
+
+        run_bg(work, finish)
 
     def on_connect_done(base: str, token: str, out: dict[str, Any]) -> None:
-        """`connect()` 的后台结果 → 界面。**全程在 Tk 主线程**。"""
         phase = out.get("phase")
         info = out.get("info") or {}
         res = out.get("res") or {}
+        reuse = bool(state.get("core_on"))
 
-        if phase == "crash":
-            set_phase("error", "连接出错")
-            log(f"连接过程出错：{out.get('error')}", "bad")
-            connect_btn.state(["!disabled"])
-            return
+        def failed(title: str, detail: str, *, needs_token: bool = False) -> None:
+            set_phase("error", title)
+            log(detail, "bad")
+            if reuse:
+                notify(detail + (" 请先断开再编辑对接码。" if needs_token else " 本机窗口已保留。"), BAD)
+                if not state.get("approved"):
+                    start_approval_watch(base, token)
+                return
+            show_setup(True)
+            addr_hint.set(detail)
+            hint_label.configure(fg=BAD)
+            if needs_token:
+                tok_card.pack(fill="x", pady=(8, 0), after=srv_card)
+                tok_entry.focus_set()
+                tok_entry.selection_range(0, "end")
+            else:
+                srv_entry.focus_set()
 
         if phase == "probe_failed":
-            set_phase("error", "连不上")
-            log(f"连接失败：{info.get('error')}", "bad")
-            # 默认地址是 3.5；连不上时把"该怎么改"直接说清，别让人干瞪眼。
-            if base == normalize_server(DEFAULT_SERVER):
-                log(f"默认连的是 {DEFAULT_SERVER}。要换服务器：改上面输入框里的地址"
-                    f"（形如 192.168.3.6:8700），再点「连接并开始」。", "warn")
-                addr_hint.set(f"连不上默认服务器 {DEFAULT_SERVER}，可以改成别的地址后重试")
-            # 连不上服务器**不等于这个工具不能用**：本机环境管理不依赖服务器。
-            # 但单文件客户端只有图形界面入口，用户不知道还有 `serve` 这条路，
-            # 于是就卡在"连不上"这里，以为软件坏了。
-            log("想先在本机用（不连服务器）？关掉这个窗口，在本程序目录执行："
-                f"{Path(sys.argv[0]).name} serve  —— 会启动本机服务并打开控制台。", "warn")
-            address_failed(info.get("error", ""))
-            connect_btn.state(["!disabled"])
+            hint = f"默认连的是 {DEFAULT_SERVER}。" if base == normalize_server(DEFAULT_SERVER) else ""
+            detail = hint + "请检查服务器网络，或修改上方地址后重试。"
+            if not reuse:
+                command = Path(sys.executable).name if getattr(sys, "frozen", False) else "zw"
+                detail += f"\n想先在本机用（不连服务器）？退出后在程序目录运行 {command} serve。"
+            failed("服务器未连接", detail)
             return
-
         if phase == "need_token":
-            set_phase("idle", "需要对接码")
-            log("这台服务器要求对接码，请填写后重试。", "warn")
-            tok_card.pack(fill="x", pady=(10, 0), after=srv_card)
-            messagebox.showinfo(APP_NAME, "这台服务器要求对接码，请在下方填写后点「连接并开始」。")
-            connect_btn.state(["!disabled"])
+            failed("需要对接码", "这台服务器需要对接码，请在下方填写后重试。", needs_token=True)
             return
-
         if phase == "enroll_failed":
-            code = res.get("code", "")
-            set_phase("error", "注册失败")
-            if code == "DEVICE_REJECTED":
-                log("服务器拒绝了这台电脑的接入请求。联系管理员在控制台里点「允许」。", "bad")
-                messagebox.showwarning(
-                    "被服务器拒绝",
-                    "这台电脑的接入请求被拒绝了。\n\n"
-                    "请联系管理员在服务器控制台里点「允许」，然后点「重连」。",
-                )
-            elif code == "DEVICE_REVOKED":
-                on_revoked()
-            elif code == "UNAUTHENTICATED":
-                log("对接码不正确。", "bad")
-                tok_card.pack(fill="x", pady=(10, 0), after=srv_card)
-                messagebox.showerror(APP_NAME, "对接码不正确，请检查后重试。")
+            access = enrollment_state(res)
+            if access in ("rejected", "revoked"):
+                if reuse:
+                    on_revoked()
+                else:
+                    failed("设备未获授权", "请打开「服务器面板」，在设备列表中允许这台电脑后重试。")
+            elif res.get("code") == "UNAUTHENTICATED":
+                failed("对接码未通过", "请检查对接码后重试。", needs_token=True)
             else:
-                log(f"注册失败：{res.get('error')}", "bad")
-                address_failed(res.get("error", ""))
-            connect_btn.state(["!disabled"])
+                failed("设备注册失败", "请检查网络、服务器地址和授权状态，然后重新连接。")
             return
-
         if phase == "core_failed":
-            set_phase("error", "本机服务失败")
-            log(f"本机服务启动失败：{core.error}", "bad")
-            messagebox.showerror(APP_NAME, f"本机服务启动失败：\n\n{core.error}")
-            connect_btn.state(["!disabled"])
+            failed("本机服务启动失败", (core.error or "请检查本机端口和配置目录。").splitlines()[0])
             return
-
         if phase != "started":
-            set_phase("error", "连接出错")
-            log(f"未预期的连接结果：{phase}", "bad")
-            connect_btn.state(["!disabled"])
+            failed("连接出错", "连接未完成，请自检并检查本机配置。")
             return
 
-        # ── 到这里本机服务已经起来了 ──────────────────────────
         tok_card.pack_forget()
-        cfg.update({
-            "server": base,
-            "device_id": state["device_id"],
-            "token": token,
-            "token_required": bool(info.get("token_required")),
-        })
-        save_config(cfg)
-
-        # 服务器要人工授权时，这里拿到的是 pending。
-        # **仍然启动本机服务**：用户明确要求"哪怕没有授权，也可以被远程终端操控"，
-        # 而远程终端依赖的正是本机 core（它会在后台去服务器拉命令）。
-        dev_status = str(((res.get("device") or {}).get("status")) or "active")
-        state["approved"] = dev_status != "pending"
-
-        state["core_on"] = True
-        state["base"] = base
-
-        # **接管到的是旧版本？** 这是"装了新版但版本号没变"的唯一解释：
-        # 之前手动跑的便携版/旧安装版一直占着 8730，新客户端只探 /healthz
-        # 就接管了它。必须当场说清楚，并给一键接管，否则用户永远升不上去。
-        old_ver = str(getattr(core, "attached_version", "") or "")
-        if old_ver:
-            log(f"注意：复用的是**旧版本**本机服务 {old_ver}（当前客户端 {__version__}），"
-                f"端口 {core.live_port}。升级还没生效。", "warn")
-            try:
-                from tkinter import messagebox as _mb
-
-                if _mb.askyesno(
-                    APP_NAME + " · 版本不一致",
-                    f"这台机器上已经有一个**旧版本**的知纹服务在运行（{old_ver}，端口 {core.live_port}）"
-                    f"\n当前客户端是 {__version__}，现在接的是旧的那个，所以升级不生效。"
-                    "\n\n要关掉旧实例、改用当前版本吗？\n（只关本程序的进程，不碰其它程序）",
-                ):
-                    def _after_takeover(res: tuple[bool, str]) -> None:
-                        okk, msg = res
-                        log(msg, "ok" if okk else "bad")
-                        if okk:
-                            state["core_on"] = True
-                            set_phase("connected", "已连接")
-                            refresh_stats()
-                            profiles_panel.refresh(force=True)
-                        else:
-                            set_phase("error", "接管失败")
-
-                    run_bg(core.take_over, _after_takeover)
-            except Exception:  # noqa: BLE001 —— 提示失败不能影响已建立的连接
-                pass
-        # 自建服务在启动前已应用开关。接管旧实例时补发关闭请求。
-        if core.attached and cfg.get("shell_enabled") is not True:
-            run_bg(
-                lambda: _post_shell_disable(),
-                lambda _r: log("远程命令行按上次的设置保持关闭", "warn"),
-            )
-        start_heartbeat(base, token, int(res.get("heartbeat_seconds") or 60))
+        if normalize_server(cfg.get("server", "")) != base:
+            cfg["shell_enabled"] = False
+            state["shell_var"].set(False)
+        cfg.update({"server": base, "token": token, "token_required": bool(info.get("token_required"))})
+        state.update(approved=enrollment_state(res) == "active", core_on=True, base=base)
+        api.port = core.live_port
         show_setup(False)
-        conn_server.configure(text=base)
-        conn_dev.configure(text=state["device_id"][:32] + "…")
+        conn_server.configure(text=base[:46] + ("…" if len(base) > 46 else ""))
+        conn_dev.configure(text=mask_device_id(state["device_id"]))
         open_btn.state(["!disabled"])
         panel_btn.state(["!disabled"])
-        log(f"已连接：{base}", "ok")
-        log(f"服务器主控台：{base}/", "info")
-
-        if state.get("approved", True):
-            set_phase("connected", "已连接")
-        else:
-            set_phase("pending", "等待服务器授权")
-            log("这台电脑还没被服务器允许。请在服务器面板点「允许」后再启动同步环境。", "warn")
+        show_access()
+        try:
+            interval = int(res.get("heartbeat_seconds") or 60)
+        except (ValueError, TypeError):
+            interval = 60
+        start_heartbeat(base, token, interval)
+        if not state["approved"]:
+            log("等待服务器授权，批准后会自动刷新。", "warn")
             start_approval_watch(base, token)
-
-        log(f"控制台 http://127.0.0.1:{core.port}", "ok")
+        else:
+            log(f"本机控制台已就绪  ·  127.0.0.1:{core.live_port}", "ok")
+        if not out.get("saved"):
+            log("本次连接有效，但未能保存地址。请检查配置目录权限。", "warn")
+        if core.attached and cfg.get("shell_enabled") is not True:
+            toggle_shell(False)
         refresh_stats()
-        # 刚连上就刷一遍两块本地面板：用户接下来最可能看的就是环境列表，
-        # 不该让他先盯着空列表等 5 秒。
         profiles_panel.refresh(force=True)
-        log_panel.refresh()
-        try:
-            webbrowser.open(f"http://127.0.0.1:{core.port}")
-        except Exception:
-            pass
+        if not reuse and auto_console.get():
+            open_console()
 
-    def _post_shell_disable() -> None:
-        """把 core 侧的远程命令行关掉（配置里关着时才调）。放后台，别阻塞界面。"""
-        try:
-            import httpx
-
-            httpx.post(
-                f"http://127.0.0.1:{core.live_port}/api/v1/shell/enable",
-                trust_env=False,
-                json={"enabled": False},
-                headers={"Authorization": f"Bearer {os.environ.get('ZW_ADMIN_TOKEN', '')}"},
-                timeout=5,
-            )
-        except Exception:
-            pass
+        old_ver = str(getattr(core, "attached_version", "") or "")
+        if old_ver:
+            log(f"本机服务仍为 {old_ver}，升级还没生效。", "warn")
+            if messagebox.askyesno(APP_NAME + " · 版本不一致",
+                                   f"检测到仍在运行的知纹服务 {old_ver}，当前客户端为 {__version__}。\n"
+                                   "请先保存浏览器中的工作。关闭旧实例并使用当前版本？", default="no"):
+                seq = state["connect_seq"]
+                def take_over() -> tuple[bool, str]:
+                    with service_lock:
+                        if seq != state["connect_seq"]:
+                            return False, "已取消"
+                        return core.take_over()
+                def taken(result: Any) -> None:
+                    if seq != state["connect_seq"]:
+                        return
+                    ok, msg = result if isinstance(result, tuple) else (False, "切换版本失败")
+                    log(msg, "ok" if ok else "bad")
+                    if ok:
+                        api.port = core.live_port
+                        refresh_stats()
+                        profiles_panel.refresh(force=True)
+                    else:
+                        set_phase("error", "切换版本失败")
+                run_bg(take_over, taken)
 
     def start_approval_watch(base: str, token: str) -> None:
-        """后台等服务器授权。
+        """状态回调只属于发起它的连接。切换地址后，不再轮询旧服务器。"""
+        seq, cancel = state["connect_seq"], state["cancel"]
 
-        为什么要轮询而不是长连接：授权是一次性动作，3 秒一次的 enroll 足够快，
-        而且 enroll 是幂等的（已存在的设备只刷新 last_seen），不需要新接口。
-        批准后自动切换成"已连接"，用户什么都不用点。
-        """
-        if state.get("approval_thread"):
+        def poll() -> None:
+            if cancel.is_set() or seq != state["connect_seq"] or state.get("approved"):
+                return
+            run_bg(lambda: enroll(base, state["device_id"], token, app_version=__version__), received)
+
+        def received(result: dict[str, Any]) -> None:
+            if cancel.is_set() or seq != state["connect_seq"]:
+                return
+            access = enrollment_state(result)
+            if access == "active":
+                state["approved"] = True
+                show_access()
+                log("服务器已授权，可以启动同步环境。", "ok")
+            elif access in ("rejected", "revoked"):
+                on_revoked()
+            else:
+                if access == "pending":
+                    show_access()
+                else:
+                    notify("暂时无法查询授权，稍后自动重试。也可以点击「重连」。")
+                root.after(3000 if access == "pending" else 10000, poll)
+
+        root.after(3000, poll)
+
+    def stop_service(*, quit_after: bool) -> None:
+        if state.get("stopping"):
             return
+        if state.get("core_on") and not core.attached:
+            action = "退出" if quit_after else "断开"
+            if not messagebox.askyesno(f"{action}客户端",
+                                       f"{action}将停止本机服务并关闭正在跨机同步的浏览器窗口。"
+                                       f"其他窗口会保留。请先保存工作。\n\n确认{action}？", default="no"):
+                return
+        state["stopping"] = True
+        state["auto"] = False
+        new_attempt()
+        state["shell_busy"] = False
+        state["shell_seq"] += 1
+        hb = state.pop("heartbeat", None)
+        if hb is not None:
+            hb.stop()
+        state["core_on"] = False
+        set_phase("idle", "正在安全退出…" if quit_after else "正在断开…")
+        open_btn.state(["disabled"])
+        disconnect_btn.state(["disabled"])
+        quit_btn.state(["disabled"])
+        connect_btn.state(["disabled"])
+        render_shell_btn()
+        show_setup(True)
+        cancel_btn.pack_forget()
+        addr_hint.set("正在等待本机服务完成退出，请稍候。")
 
-        def worker() -> None:
-            while not state.get("stop_watch"):
-                try:
-                    from zw_core.client import enroll as _enroll
+        def work() -> dict[str, Any]:
+            with service_lock:
+                core.stop()
+                return {"ok": core.server is None}
 
-                    r = _enroll(base, state["device_id"], token, app_version=__version__)
-                except Exception:
-                    r = {"ok": False}
-                if r.get("ok"):
-                    st = str(((r.get("device") or {}).get("status")) or "")
-                    if st == "active":
-                        state["approved"] = True
-                        root.after(0, lambda: (
-                            set_phase("connected", "已连接"),
-                            log("服务器已授权，可以正常使用了。", "ok"),
-                        ))
-                        return
-                    if st in ("rejected", "revoked"):
-                        root.after(0, lambda: (
-                            set_phase("error", "已被拒绝"),
-                            log("服务器拒绝/移除了这台电脑。", "bad"),
-                        ))
-                        return
-                time.sleep(3)
+        def stopped(result: dict[str, Any]) -> None:
+            if result.get("ok") and quit_after:
+                _stop_tray(root)
+                root.destroy()
+                return
+            state["stopping"] = False
+            disconnect_btn.state(["!disabled"])
+            quit_btn.state(["!disabled"])
+            connecting(False)
+            hb_text.set("")
+            if not result.get("ok"):
+                message = core.error or "本机服务尚未退出，请保存工作后重试。"
+                if (core.server is not None and not core.server.should_exit and state.get("base")):
+                    state["core_on"] = True
+                    show_setup(False)
+                    open_btn.state(["!disabled"])
+                    show_access()
+                    base = state["base"]
+                    token = token_var.get().strip()
+                    start_heartbeat(base, token, int(state.get("hb_interval") or 60))
+                    if not state.get("approved"):
+                        start_approval_watch(base, token)
+                    notify(message)
+                    refresh_stats()
+                    profiles_panel.refresh(force=True)
+                else:
+                    set_phase("error", "尚未退出")
+                    addr_hint.set(message)
+                log(message, "warn")
+                return
+            set_phase("idle", "未连接")
+            hint_label.configure(fg=DIM)
+            addr_hint.set("请确认地址后连接，未指定端口时默认使用 8700。")
+            srv_entry.focus_set()
+            log("已断开。")
 
-        t = threading.Thread(target=worker, name="zw-approval", daemon=True)
-        state["approval_thread"] = t
-        t.start()
-
-    def address_failed(detail: str) -> None:
-        tips = ("检查这几件事：\n"
-                "1. 地址对不对（例如 192.168.3.5:8700）\n"
-                "2. 那台机器上服务有没有跑起来\n"
-                "3. 防火墙有没有放行端口")
-        messagebox.showerror(APP_NAME, f"连不上服务器。\n\n{detail}\n\n{tips}")
+        run_bg(work, stopped)
 
     def disconnect() -> None:
-        state["stop_watch"] = True
-        state["approval_thread"] = None
-        hb = state.get("heartbeat")
-        if hb is not None:
-            hb.stop()
-            state["heartbeat"] = None
-        core.stop()
-        state["core_on"] = False
-        set_phase("idle", "未连接")
-        show_setup(True)
-        open_btn.state(["disabled"])
-        panel_btn.state(["disabled"])
-        connect_btn.state(["!disabled"])
-        log("已断开，本机服务已停止。", "warn")
+        stop_service(quit_after=False)
 
     def reconnect() -> None:
-        disconnect()
-        root.after(200, connect)
+        connect()
 
     def do_quit() -> None:
-        """真退出：停心跳、停本机服务。
-
-        「关窗口」与「退出」是两件事：关窗口默认最小化（浏览器还在跑），
-        退出才真的停服务。这里明确告知，避免误关导致正在跑的任务中断。
-        """
-        running = state.get("core_on")
-        if running:
-            ok = messagebox.askyesno(
-                "退出客户端",
-                "退出会停止本机服务和受跨机租约保护的浏览器。\n"
-                "其他浏览器窗口会保留，控制台和 CDP 网关会断开。\n\n确定退出？",
-            )
-            if not ok:
-                return
-        hb = state.get("heartbeat")
-        if hb is not None:
-            hb.stop()
-        core.stop()
-        _stop_tray(root)
-        root.destroy()
+        stop_service(quit_after=True)
 
     def on_window_close() -> None:
         """点右上角 × ：最小化（不杀服务）。"""
@@ -1326,7 +1407,6 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
         do_quit()
 
     # ── 托盘（可选）─────────────────────────────────────
-    tray_holder: dict[str, Any] = {}
 
     def start_tray() -> None:
         if not _tray_available():
@@ -1349,34 +1429,50 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
                     pass
 
             menu = pystray.Menu(
-                pystray.MenuItem("打开控制台", lambda *_: webbrowser.open(f"http://127.0.0.1:{core.port}")),
-                pystray.MenuItem("显示窗口", show_window),
+                pystray.MenuItem("打开控制台", lambda *_: root.after(0, open_console)),
+                pystray.MenuItem("显示窗口", show_window, default=True),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("退出", tray_quit),
             )
             icon = pystray.Icon("zhiwen", image, f"{APP_NAME} 客户端", menu)
-            tray_holder["icon"] = icon
+            root.zw_tray = icon
             threading.Thread(target=icon.run, name="zw-tray", daemon=True).start()
             log("已启用托盘图标（右键可操作）", "info")
         except Exception as exc:
             log(f"托盘不可用：{exc}（不影响使用）", "info")
 
     # ── 装配与启动 ──────────────────────────────────────
+    def address_edited(*_args: Any) -> None:
+        state["auto"] = False
+        if normalize_server(server_var.get()) != normalize_server(cfg.get("server", "")):
+            token_var.set("")
+            tok_card.pack_forget()
+        hint_label.configure(fg=DIM)
+        addr_hint.set("未指定端口时使用 8700。修改地址后，请点击「连接并开始」。")
+
+    def identity_ready(result: Any) -> None:
+        if state["stopping"]:
+            return
+        if not isinstance(result, str) or not result:
+            set_phase("error", "无法保存机器码")
+            hint_label.configure(fg=BAD)
+            addr_hint.set("请检查配置目录是否可写，再重新启动客户端。")
+            return
+        state["device_id"] = result
+        id_label.configure(text=mask_device_id(result))
+        connect_btn.state(["!disabled"])
+        if state["auto"]:
+            root.after(300, lambda: connect() if state["auto"] else None)
+
     connect_btn.configure(command=connect)
     srv_entry.bind("<Return>", lambda _e: connect())
+    tok_entry.bind("<Return>", lambda _e: connect())
     root.protocol("WM_DELETE_WINDOW", on_window_close)
-
-    if cfg.get("server"):
-        # 配过就自动连（用户双击图标应该直接看到控制台）
-        show_setup(False)
-        conn_server.configure(text=cfg.get("server") or "—")
-        conn_dev.configure(text=state["device_id"][:32] + "…")
-        log("检测到上次的配置，正在自动连接 …")
-        root.after(300, connect)
-    else:
-        show_setup(True)
-        srv_entry.focus_set()
-
+    show_setup(True)
+    server_var.trace_add("write", address_edited)
+    if cfg.get("token_required"):
+        tok_card.pack(fill="x", pady=(8, 0), after=srv_card)
+    root.after(0, lambda: run_bg(ensure_device_id, identity_ready))
     if cfg.get("minimize_on_close", True):
         root.after(1200, start_tray)
 
@@ -1395,48 +1491,16 @@ def run_gui() -> int:  # noqa: C901  界面装配本来就长，硬拆反而更�
 
 
 def _stop_tray(root: Any) -> None:
-    """停掉托盘图标（不抛异常）。"""
-    try:
-        for child in root.__dict__.values():
-            if hasattr(child, "stop"):
-                child.stop()
-    except Exception:
-        pass
+    icon = getattr(root, "zw_tray", None)
+    if icon is not None:
+        root.zw_tray = None
+        try:
+            icon.stop()
+        except Exception:
+            pass
 
 
 def run_cli() -> int:
-    """没有图形界面时的兜底：交互式问答。"""
-    from zw_core import __version__
+    from zw_core.client import run_cli as client_cli
 
-    cfg = apply_install_defaults(load_config())
-    print(f"{APP_NAME} 客户端 v{__version__}")
-    print(f"机器码：{ensure_device_id()}")
-    raw = input("服务器地址（例如 192.168.3.5:8700）：").strip() or cfg.get("server", "")
-    base = normalize_server(raw)
-    if not base:
-        print("地址不能为空")
-        return 2
-    info = probe_server(base)
-    if not info.get("ok"):
-        print(f"连接失败：{info.get('error')}")
-        return 1
-    token = ""
-    if info.get("token_required"):
-        token = input("这台服务器要求对接码：").strip()
-    res = enroll(base, ensure_device_id(), token, app_version=__version__)
-    if not res.get("ok"):
-        print(f"注册失败：[{res.get('code')}] {res.get('error')}")
-        return 1
-    core = LocalCore(port=_resolve_core_port(cfg))
-    if not core.start(device_id=ensure_device_id(), hub_url=base, hub_token=token):
-        print(f"本机服务启动失败：{core.error}")
-        return 1
-    cfg.update({"server": base, "token": token, "device_id": ensure_device_id()})
-    save_config(cfg)
-    print(f"控制台：http://127.0.0.1:{core.port}    （按 Ctrl+C 退出）")
-    try:
-        while True:
-            time.sleep(3600)
-    except KeyboardInterrupt:
-        core.stop()
-    return 0
+    return client_cli()

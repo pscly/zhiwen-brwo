@@ -56,22 +56,22 @@ const check = (name, ok, detail) => {
   check('带机器码后可读', r3.status === 200, String(r3.status));
 
   console.log('== 真浏览器：登录框认机器码 ==');
-  const b = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
+  const b = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox', '--no-proxy-server'] });
   const p = await b.newPage({ viewport: { width: 1280, height: 900 } });
   const errs = [];
   p.on('pageerror', (e) => errs.push(e.message));
   await p.goto(remoteBase, { waitUntil: 'networkidle', timeout: 45000 });
-  await p.waitForTimeout(2500);
+  await p.locator('#login.show #login-input').waitFor();
   const body1 = await p.textContent('body');
   check('远程打开要求登录', /机器码|访问令牌/.test(body1));
   check('登录文案提到「机器码」', /机器码/.test(body1));
 
-  const input = p.locator('#login input, input[type="text"], input[type="password"]').first();
+  const input = p.locator('#login.show #login-input');
   check('有输入框', (await input.count()) > 0);
   await input.fill(DEV);
-  const btn = p.locator('#login button, button:has-text("进入"), button:has-text("连接")').first();
-  await btn.click();
-  await p.waitForTimeout(4000);
+  await p.locator('#login.show #login-btn').click();
+  await p.locator('#login.show').waitFor({state:'hidden'});
+  await p.locator('#view .overview').waitFor();
   const body2 = await p.textContent('body');
   // 判据要精确：登录层是 `#login.show`，进入后应隐藏。
   // 不要用"页面里出现'机器码'三个字"来否定 —— 控制台的说明文字里本来就有。
@@ -79,7 +79,7 @@ const check = (name, ok, detail) => {
     const el = document.getElementById('login');
     return !!(el && el.classList.contains('show'));
   });
-  check('登录层已隐藏（真的进去了）', loginVisible === false);
+  check('登录后隐藏登录层并清空输入框', loginVisible === false && (await p.locator('#login-input').inputValue()) === '');
   check('控制台主界面已渲染（有总览/环境导航）',
     /总览/.test(body2) && /环境/.test(body2),
     body2.replace(/\s+/g, ' ').slice(0, 80));

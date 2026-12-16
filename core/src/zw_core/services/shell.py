@@ -274,7 +274,11 @@ def execute(
 
     started = time.time()
     result.started_at = started
-    logger.info("执行命令 device=%s cwd=%s cmd=%r", env.get("ZW_DEVICE_ID", ""), work, command[:200])
+    # 命令、目录和设备码都可能含凭据，不进入客户端日志。
+    # 只为已知命令保留程序名，避免首个单词本身是口令或内联变量。
+    first = (command.strip().split(maxsplit=1) or [""])[0].casefold()
+    known = {"cat", "type", "ls", "dir", "pwd", "whoami", "echo", "python", "python3", "cmd", "powershell"}
+    logger.info("开始执行命令，程序 %s", first if first in known else "其他")
 
     proc: subprocess.Popen | None = None
     try:
@@ -309,11 +313,8 @@ def execute(
     result.stderr = err_text
     result.truncated = bool(t1 or t2)
 
-    # 审计：只记命令与结果，**不记输出**（输出里可能有凭据）
-    logger.info(
-        "命令结束 cmd=%r rc=%s %dms truncated=%s error=%s",
-        command[:200], result.rc, result.duration_ms, result.truncated, result.error or "-",
-    )
+    logger.info("命令结束，退出码 %s，耗时 %d 毫秒，输出截断 %s",
+                result.rc, result.duration_ms, result.truncated)
     return result
 
 

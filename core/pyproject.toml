@@ -1,12 +1,13 @@
 [project]
 name = "zw-core"
-version = "0.8.42"
+version = "0.8.43"
 description = "知纹核心（zhiwen core）—— 指纹浏览器机群的编排层、CDP 网关与同步客户端"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.115,<1",
   "uvicorn[standard]>=0.30,<1",
   "pydantic>=2.9,<3",
+  "psutil>=6.1,<8",
   "httpx>=0.27,<1",
   # socks5 代理的出口检测需要它，不装的话 check_egress 只会回
   # "本机缺少 socks 支持" —— 而 socks5 正是最常用的代理类型。
@@ -19,6 +20,8 @@ dependencies = [
   # ZoneInfoNotFoundError —— 用户填时区会被误判为"不认识的时区"。
   # Linux/macOS 上这个包是空转（有系统库），装了无害。
   "tzdata>=2024.1",
+  "pystray>=0.19.5,<0.20; sys_platform == 'win32'",
+  "Pillow>=11,<14; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

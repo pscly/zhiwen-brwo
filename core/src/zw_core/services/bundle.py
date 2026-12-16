@@ -47,6 +47,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import tarfile
 import time
 from dataclasses import dataclass, field
@@ -255,6 +256,16 @@ def collect_files(udd: Path, cross_machine: bool = True) -> tuple[list[Path], li
 
 
 # ── 打包 ──────────────────────────────────────────────────
+MAX_RAW_SIZE = 1024 * 1024 * 1024
+
+
+def _check_kdf(params: crypto.KdfParams) -> None:
+    # 头部尚未通过认证，不能据此无限分配资源。默认仍为 256 MiB、3 轮、4 路。
+    if not (1 <= params.parallelism <= 16 and 1 <= params.t_cost <= 10
+            and 8 * params.parallelism <= params.m_cost_kib <= 512 * 1024):
+        raise BundleError("IMPORT_INVALID", "快照密钥参数超出支持范围，请用原客户端重新导出。")
+
+
 def pack(
     udd: Path,
     profile_id: str,
@@ -332,10 +343,13 @@ def pack(
         tar.addfile(info, io.BytesIO(manifest_bytes))
 
     raw = tar_buf.getvalue()
+    if len(raw) > MAX_RAW_SIZE:
+        raise BundleError("IMPORT_INVALID", "快照解压后超过 1 GiB，请精简环境后再试。")
     compressed = zstd.ZstdCompressor(level=10).compress(raw)
 
     salt = crypto.new_salt()
     params = kdf or crypto.KdfParams()
+    _check_kdf(params)
     key = crypto.derive_key(password, salt, params)
     fp = crypto.key_fingerprint(key)
 
@@ -392,7 +406,9 @@ def unpack(
             "KEY_FINGERPRINT_MISMATCH",
             f"包内密钥指纹 {header.key_fp} 与本机 {expected_key_fp} 不一致。已中止，未改动任何本地文件。",
         )
-    key = crypto.derive_key(password, header.salt, crypto.KdfParams(**header.kdf))
+    params = crypto.KdfParams(**header.kdf)
+    _check_kdf(params)
+    key = crypto.derive_key(password, header.salt, params)
     fp = crypto.key_fingerprint(key)
     if fp != header.key_fp:
         raise BundleError(
@@ -405,16 +421,28 @@ def unpack(
     if len(ct) != header.body_len:
         raise BundleError("BUNDLE_TRUNCATED", f"正文长度 {len(ct)} 与头部声明 {header.body_len} 不符")
     compressed = crypto.decrypt(key, header.nonce, ct, aad=header_prefix)
-    raw = zstd.ZstdDecompressor().decompress(compressed, max_output_size=1024 * 1024 * 1024)
-
     manifest: Manifest | None = None
-    with tarfile.open(fileobj=io.BytesIO(raw), mode="r") as tar:
-        for member in tar.getmembers():
-            if member.name == "manifest.json":
-                fh = tar.extractfile(member)
-                data = json.loads(fh.read() if fh else b"{}")
-                manifest = Manifest(**{k: data[k] for k in data if k in Manifest.__annotations__})
-                break
+    try:
+        # zstd 帧声明了原始长度时，单传 max_output_size 不会限制实际分配。
+        size = zstd.frame_content_size(compressed)
+        if size > MAX_RAW_SIZE:
+            raise BundleError("IMPORT_INVALID", "快照解压后超过 1 GiB，已停止导入。")
+        raw = zstd.ZstdDecompressor().decompress(compressed, max_output_size=MAX_RAW_SIZE)
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+            for member in tar:
+                if member.name == "manifest.json" and member.isfile():
+                    fh = tar.extractfile(member)
+                    data = json.loads(fh.read() if fh else b"{}")
+                    manifest = Manifest(**{k: data[k] for k in data if k in Manifest.__annotations__})
+                    if (not isinstance(manifest.profile_id, str) or not isinstance(manifest.name, str)
+                            or type(manifest.revision) is not int or manifest.revision != header.revision
+                            or not isinstance(manifest.profile, dict) or not isinstance(manifest.fingerprint, dict)
+                            or not isinstance(manifest.storage_origins, list)
+                            or not all(isinstance(origin, str) for origin in manifest.storage_origins)):
+                        raise ValueError
+                    break
+    except (zstd.ZstdError, tarfile.TarError, OSError, ValueError, TypeError, KeyError) as exc:
+        raise BundleError("IMPORT_INVALID", "快照清单或压缩数据损坏，请重新下载或导出。") from exc
     if manifest is None:
         raise BundleError("MANIFEST_MISSING", "包内没有 manifest.json，包可能不完整")
     return raw, manifest
@@ -429,13 +457,25 @@ def extract_to(raw_tar: bytes, dest: Path, udd_name: str = "udd") -> Path:
     dest.mkdir(parents=True, exist_ok=True)
     udd_root = dest / udd_name
     udd_root.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(fileobj=io.BytesIO(raw_tar), mode="r") as tar:
-        for member in tar.getmembers():
-            name = _norm(member.name)
-            if name.startswith("/") or ".." in Path(name).parts:
-                raise BundleError("UNSAFE_PATH", f"包内含有不安全路径：{member.name}")
-            if name.startswith("udd/"):
-                member.name = name[len("udd/"):]
+    with tarfile.open(fileobj=io.BytesIO(raw_tar), mode="r:") as tar:
+        members = tar.getmembers()
+        # 先对整份目录表做 Windows 路径检查。不得让后一个文件覆盖已检查的前一个文件。
+        seen: set[str] = set()
+        for member in members:
+            name = member.name.replace("\\", "/")
+            parts = name.split("/")
+            regular = member.isfile() and not member.issparse()
+            if (not regular or name.casefold() in seen
+                    or not (name.startswith("udd/") or name in {"manifest.json", "cookies.json", "storage.json"})
+                    or any(not part or part.endswith((" ", ".")) or re.search(r'[\x00-\x1f<>:"|?*]', part)
+                           or re.match(r"(?i)^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", part)
+                           for part in parts)):
+                raise BundleError("UNSAFE_PATH", "快照包含重复文件、链接或 Windows 不支持的路径。")
+            seen.add(name.casefold())
+            member.name = name
+        for member in members:
+            if member.name.startswith("udd/"):
+                member.name = member.name[len("udd/"):]
                 tar.extract(member, path=udd_root, filter="data")
             else:
                 tar.extract(member, path=dest, filter="data")
@@ -454,9 +494,14 @@ def read_side_files(dest: Path) -> tuple[list[dict[str, Any]], dict[str, Any], d
         p = dest / name
         if p.exists():
             try:
-                out[key] = json.loads(p.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                out[key] = default
+                value = json.loads(p.read_text(encoding="utf-8"))
+                if (not isinstance(value, type(default))
+                        or (key == "cookies" and not all(isinstance(row, dict) for row in value))
+                        or (key == "storage" and not all(isinstance(row, dict) for row in value.values()))):
+                    raise ValueError
+                out[key] = value
+            except (OSError, ValueError) as exc:
+                raise BundleError("IMPORT_INVALID", f"快照内的 {name} 损坏或无法读取，已停止恢复。") from exc
     return out["cookies"], out["storage"], out["manifest"]
 
 

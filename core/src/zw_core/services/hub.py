@@ -147,6 +147,16 @@ class HubClient:
     def list_revisions(self, profile_id: str) -> list[dict[str, Any]]:
         return self._json("GET", f"/v1/blobs/{profile_id}").get("revisions", [])
 
+    def highest_occupied(self, profile_id: str) -> int:
+        data = self._json("GET", f"/v1/blobs/{profile_id}")
+        try:
+            values = [data.get("highest_occupied", 0)] + [item["revision"] for item in data["revisions"]]
+            if any(type(v) is not int or v < 0 for v in values):
+                raise ValueError
+            return max(values)
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise HubError("HUB_BAD_RESPONSE", "无法确认已使用的版本号，已停止推送") from exc
+
     def put_blob(
         self,
         profile_id: str,
@@ -175,8 +185,11 @@ class HubClient:
 
     def get_blob(self, profile_id: str, revision: int) -> tuple[bytes, dict[str, str]]:
         resp = self._call("GET", f"/v1/blobs/{profile_id}/{revision}")
+        checksum = resp.headers.get("X-ZW-Sha256", "")
+        if checksum and hashlib.sha256(resp.content).hexdigest() != checksum.lower():
+            raise HubError("HUB_BAD_RESPONSE", "快照下载校验未通过，请重新下载或选择其他版本")
         return resp.content, {
-            "sha256": resp.headers.get("X-ZW-Sha256", ""),
+            "sha256": checksum,
             "key_fp": resp.headers.get("X-ZW-Key-Fp", ""),
         }
 

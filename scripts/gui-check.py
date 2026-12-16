@@ -62,7 +62,7 @@ def _free_port() -> int:
 
 
 def _start_xvfb() -> subprocess.Popen | None:
-    if os.environ.get("DISPLAY"):
+    if sys.platform in {"darwin", "win32"} or os.environ.get("DISPLAY"):
         return None
     for disp in range(90, 99):
         sock = Path(f"/tmp/.X11-unix/X{disp}")
@@ -82,7 +82,7 @@ def _start_xvfb() -> subprocess.Popen | None:
 
 def main() -> int:
     xvfb = _start_xvfb() if "--xvfb" in sys.argv else None
-    if not os.environ.get("DISPLAY"):
+    if sys.platform not in {"darwin", "win32"} and not os.environ.get("DISPLAY"):
         print("❌ 没有可用的 X（DISPLAY 未设置）。加 --xvfb 让脚本自己拉一个。")
         return 2
 
@@ -127,7 +127,7 @@ def main() -> int:
         # ── 造数据（走真 HTTP）──
         import httpx
 
-        c = httpx.Client(base_url=f"http://127.0.0.1:{port}/api/v1", timeout=30)
+        c = httpx.Client(base_url=f"http://127.0.0.1:{port}/api/v1", timeout=30, trust_env=False)
         px = c.post("/proxies/import",
                     json={"text": "socks5://u:p@66.80.12.66:20000 # 落地A"}).json()
         check("造出一条代理", (px.get("data") or {}).get("imported") == 1, str(px)[:200])

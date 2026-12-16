@@ -85,33 +85,33 @@ class Theme:
     这样配色只有一份真相：改 gui.py 的常量就够了，这里不会偷偷留在旧值上。
     """
 
-    bg: str = "#0f1216"
-    card: str = "#171b22"
-    card2: str = "#1d222b"
-    ink: str = "#e8ebf2"
-    dim: str = "#8b93a7"
-    faint: str = "#5d6675"
-    acc: str = "#5b9dff"
-    ok: str = "#3ecf8e"
-    warn: str = "#ffb020"
-    bad: str = "#ff6b6b"
-    line: str = "#262c37"
-    field: str = "#0b0e12"
+    bg: str = "#0c1221"
+    card: str = "#151f33"
+    card2: str = "#21304a"
+    ink: str = "#f2f6ff"
+    dim: str = "#b9c8e1"
+    faint: str = "#98adc9"
+    acc: str = "#4464dc"
+    ok: str = "#53e1bf"
+    warn: str = "#ffd087"
+    bad: str = "#ff999e"
+    line: str = "#324460"
+    field: str = "#0c1629"
 
 
 # 状态徽章的配色：底色比前景暗一档，才能在深色卡片上看出"一块牌子"而不是一行彩字
 _STATE_STYLE = {
-    "running": ("运行中", "#15321f", "#3ecf8e"),
-    "starting": ("启动中", "#33290f", "#ffb020"),
-    "stopping": ("停止中", "#33290f", "#ffb020"),
-    "stopped": ("已停止", "#20242d", "#8b93a7"),
-    "failed": ("启动失败", "#33191c", "#ff6b6b"),
-    "crashed": ("已崩溃", "#33191c", "#ff6b6b"),
+    "running": ("运行中", "#15321f", "#53e1bf"),
+    "starting": ("启动中", "#33290f", "#ffd087"),
+    "stopping": ("停止中", "#33290f", "#ffd087"),
+    "stopped": ("已停止", "#20242d", "#b9c8e1"),
+    "failed": ("启动失败", "#33191c", "#ff999e"),
+    "crashed": ("已崩溃", "#33191c", "#ff999e"),
 }
 
 
 def _state_badge(state: str) -> tuple[str, str, str]:
-    return _STATE_STYLE.get(state or "stopped", (state or "未知", "#20242d", "#8b93a7"))
+    return _STATE_STYLE.get(state or "stopped", (state or "未知", "#20242d", "#b9c8e1"))
 
 
 def _clip(text: str, limit: int) -> str:
@@ -478,6 +478,8 @@ class CoreApi:
             }
         if r.status_code == 200 and isinstance(body, dict) and body.get("ok"):
             return True, body.get("data"), None
+        if not isinstance(body, dict):
+            return False, None, {"code": f"HTTP_{r.status_code}", "message": "本机服务返回了未知格式"}
         code = str((body or {}).get("code") or f"HTTP_{r.status_code}")
         err = {
             "code": code,
@@ -2303,6 +2305,25 @@ class PackApplyOverlay(ChoiceOverlay):
 
 
 # ── 环境面板 ──────────────────────────────────────────────
+def profile_page(profiles: list[dict[str, Any]], query: str, running_only: bool,
+                 page: int, size: int = 20) -> tuple[list[dict[str, Any]], int, int, int]:
+    """在本机筛选，搜索范围不包括代理原文。翻到最后一页后删除项目会自动退回上一页。"""
+    words = query.casefold().split()
+    matches = []
+    for profile in profiles:
+        if running_only and profile.get("state") != "running":
+            continue
+        if words:
+            fields = " ".join(str(profile.get(key) or "") for key in
+                              ("id", "name", "group_name", "note", "tags")).casefold()
+            if not all(word in fields for word in words):
+                continue
+        matches.append(profile)
+    pages = max(1, (len(matches) + size - 1) // size)
+    page = max(0, min(page, pages - 1))
+    return matches[page * size:(page + 1) * size], len(matches), page, pages
+
+
 class ProfilePanel(tk.Frame):
     """本机环境列表：列出 / 新建 / 启动 / 停止 / 删除 / 改代理 / 应用扩展包。
 
@@ -2342,6 +2363,10 @@ class ProfilePanel(tk.Frame):
         self.status_var = tk.StringVar(value="")
         self.count_var = tk.StringVar(value="—")
 
+        self.search_var = tk.StringVar(value="")
+        self.running_only = tk.BooleanVar(value=False)
+        self.page = 0
+        self.search_job: str | None = None
         self._build()
         self.set_status("正在读取本机环境 …")
 
@@ -2359,9 +2384,11 @@ class ProfilePanel(tk.Frame):
         ttk.Button(head, text="刷新", style="Tiny.TButton",
                    command=lambda: self.refresh(force=True)).pack(side="right", padx=(0, 6))
 
-        # 第二行放"库"类入口。为什么不跟「新建环境 / 刷新」挤同一行：640 宽的
-        # tab 里塞 5 个按钮，pack 会把最后那个压成十几像素 —— 实测「扩展包」
-        # 只剩 13px，字整个消失（点也点不准）。另起一行反而更好找。
+        self.search = ttk.Entry(head, width=16, textvariable=self.search_var, font=fonts["small"])
+        self.search.pack(side="right", padx=(6, 10))
+        tk.Label(head, text="搜索  Ctrl+F", font=fonts["tiny"], bg=theme.card, fg=theme.dim).pack(side="right")
+        self.search.bind("<Escape>", lambda _: self.clear_search())
+        self.search_var.trace_add("write", self.schedule_search)
         bar2 = tk.Frame(self, bg=theme.card)
         bar2.pack(fill="x", padx=12, pady=(0, 6))
         ttk.Button(bar2, text="导入代理", style="Tiny.TButton",
@@ -2370,9 +2397,16 @@ class ProfilePanel(tk.Frame):
                    command=self.ask_proxy_library).pack(side="left", padx=(6, 0))
         ttk.Button(bar2, text="扩展包", style="Tiny.TButton",
                    command=self.ask_packs).pack(side="left", padx=(6, 0))
-        tk.Label(bar2, text="扩展包 = 把某个环境已装好的插件连数据打包",
-                 bg=theme.card, fg=theme.faint, font=fonts["tiny"],
-                 anchor="e").pack(side="right")
+        ttk.Checkbutton(bar2, text="仅运行中", variable=self.running_only, style="Card.TCheckbutton",
+                        command=self.schedule_search).pack(side="left", padx=12)
+        self.next_btn = ttk.Button(bar2, text="下一页", style="Tiny.TButton",
+                                   command=lambda: self.change_page(1))
+        self.next_btn.pack(side="right")
+        self.pager = tk.Label(bar2, bg=theme.card, fg=theme.dim, font=fonts["tiny"])
+        self.pager.pack(side="right", padx=6)
+        self.prev_btn = ttk.Button(bar2, text="上一页", style="Tiny.TButton",
+                                   command=lambda: self.change_page(-1))
+        self.prev_btn.pack(side="right")
 
         # 可滚动列表：Tk 没有"可滚动框架"，标准做法是 Canvas 里放一个 Frame
         wrap = tk.Frame(self, bg=theme.card)
@@ -2514,21 +2548,47 @@ class ProfilePanel(tk.Frame):
         self._library = library
         running = sum(1 for p in profiles if str(p.get("state") or "") == "running")
         self.count_var.set(f"{len(profiles)} 个 · 运行中 {running}")
-        signature = tuple(
-            (str(p.get("id")), str(p.get("name")), str(p.get("state") or ""),
-             str(p.get("group_name") or ""), str(p.get("last_error") or ""),
-             str(p.get("proxy_id") or ""), str(p.get("proxy") or ""))
-            for p in profiles
-        )
-        if signature != self._signature:
-            # 只有真的变了才重建控件：保住按钮焦点，也避免每 5 秒闪一下
-            self._signature = signature
-            self._render(profiles)
-        # 空列表的引导语已经显示在列表中央，状态行再说一遍是啰嗦
-        self.set_status(f"共 {len(profiles)} 个环境")
+        self._render(profiles)
+        if not self._busy:
+            self.set_status("按名称、分组、备注或编号搜索，按 Esc 清除筛选。")
 
-    # -- 渲染 --
+    def focus_search(self) -> None:
+        self.search.focus_set()
+        self.search.selection_range(0, "end")
+
+    def clear_search(self) -> None:
+        self.running_only.set(False)
+        self.search_var.set("")
+
+    def schedule_search(self, *_args: Any) -> None:
+        if self.search_job is not None:
+            self.after_cancel(self.search_job)
+        self.search_job = self.after(130, self._search_now)
+
+    def _search_now(self) -> None:
+        self.search_job = None
+        self.page = 0
+        self._render(self._profiles)
+        self.canvas.yview_moveto(0)
+
+    def change_page(self, step: int) -> None:
+        self.page += step
+        self._render(self._profiles)
+        self.canvas.yview_moveto(0)
+
     def _render(self, profiles: list[dict[str, Any]]) -> None:
+        visible, total, self.page, pages = profile_page(
+            profiles, self.search_var.get(), self.running_only.get(), self.page)
+        self.pager.configure(text=f"{total} 项   {self.page + 1} / {pages}")
+        self.prev_btn.state(["disabled" if self.page == 0 else "!disabled"])
+        self.next_btn.state(["disabled" if self.page + 1 >= pages else "!disabled"])
+        signature = (bool(profiles), tuple(
+            (p.get("id"), p.get("name"), p.get("state"), p.get("group_name"),
+             proxy_display_for(p, self._library)) for p in visible))
+        if signature == self._signature:
+            return
+        self._signature = signature
+        profiles = visible
         for child in self.inner.winfo_children():
             child.destroy()
         if not profiles:
@@ -2542,17 +2602,23 @@ class ProfilePanel(tk.Frame):
                 self._overlay.root.lift()
             except Exception:
                 pass
-        self._bind_wheel(self.inner)
+        for child in self.inner.winfo_children():
+            self._bind_wheel(child)
         self.after_idle(self._on_inner_configure, None)
 
     def _render_empty(self) -> None:
         theme, fonts = self.theme, self.fonts
         box = tk.Frame(self.inner, bg=theme.card)
         box.pack(fill="both", expand=True, pady=16)
-        tk.Label(box, text="还没有环境，点「新建环境」开始", bg=theme.card, fg=theme.faint,
-                 font=fonts["small"]).pack(anchor="center")
-        tk.Label(box, text="每个环境是一个独立的浏览器身份（cookie、指纹互不影响）",
-                 bg=theme.card, fg=theme.faint, font=fonts["tiny"]).pack(anchor="center", pady=(3, 0))
+        if self._profiles:
+            tk.Label(box, text="没有符合当前筛选的环境", bg=theme.card, fg=theme.dim,
+                     font=fonts["small"]).pack()
+            ttk.Button(box, text="清除筛选", style="Tiny.TButton", command=self.clear_search).pack(pady=5)
+            return
+        tk.Label(box, text="新建第一个浏览器环境", bg=theme.card, fg=theme.ink,
+                 font=fonts["bold"]).pack()
+        tk.Label(box, text="每个环境单独保存登录状态和浏览记录。已有云端环境可从控制台的「同步」页拉取。",
+                 bg=theme.card, fg=theme.dim, font=fonts["small"], wraplength=540).pack(pady=(5, 0))
 
     def _render_row(self, p: dict[str, Any]) -> None:
         theme, fonts = self.theme, self.fonts
@@ -2591,7 +2657,8 @@ class ProfilePanel(tk.Frame):
         ttk.Button(acts, text="删除", style="Danger.TButton",
                    command=lambda: self.ask_delete(pid, name)).pack(side="right")
         stop_like = state in ("running", "starting")
-        ttk.Button(acts, text="停止" if stop_like else "启动", style="Tiny.TButton",
+        ttk.Button(acts, text="停止" if stop_like else "启动",
+                   style="Tiny.TButton" if stop_like else "TinyAccent.TButton",
                    command=lambda: self.toggle(pid, name, state)).pack(side="right", padx=(0, 6))
         ttk.Button(acts, text="代理", style="Tiny.TButton",
                    command=lambda: self.ask_proxy(pid, name)).pack(side="right", padx=(0, 6))
@@ -3385,7 +3452,7 @@ class LogPanel(tk.Frame):
             top.clipboard_clear()
             top.clipboard_append(text)
             self.on_log("诊断信息已复制到剪贴板", "ok")
-            self.set_status("诊断信息已复制（直接粘贴给别人即可）")
+            self.set_status("诊断信息已复制，分享前请检查本机路径和事件内容。")
         except Exception as exc:  # noqa: BLE001
             self.set_status(f"复制失败：{exc}", bad=True)
             self.on_log(f"复制诊断信息失败：{exc}", "bad")

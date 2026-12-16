@@ -143,16 +143,18 @@ def test_upgrade_does_not_reuse_previous_dir():
     assert "usepreviousgroup=no" in lower, "开始菜单组同理"
 
 
-def test_installer_cleans_legacy_chinese_dir():
-    """安装时要清掉老版本留在中文目录里的文件。
-
-    不清理的话，升级后会有两份文件：卸载项指向新目录，
-    旧目录里的文件再也删不掉（用户只会看到磁盘里莫名其妙多一个中文文件夹）。
-    """
+def test_installer_preserves_user_files_and_running_windows():
+    """升级只能删除空目录，不得结束正在工作的程序。"""
     text = ISS.read_text(encoding="utf-8")
     assert "[InstallDelete]" in text
-    assert r'Type: filesandordirs; Name: "{autopf}\知纹客户端"' in text
-    assert r'Type: filesandordirs; Name: "{group}\知纹客户端"' in text
+    assert r'Type: dirifempty; Name: "{autopf}\知纹客户端"' in text
+    assert r'Type: dirifempty; Name: "{group}\知纹客户端"' in text
+    assert "filesandordirs" not in text.lower()
+    assert "taskkill" not in text.lower() and "CloseApplications=no" in text
+    from zw_core.gui import _WINDOWS_MUTEX
+
+    assert f"AppMutex={_WINDOWS_MUTEX}" in text
+    assert "FindWindowByWindowName" in text
 
 
 def test_install_delete_only_targets_known_legacy_paths():

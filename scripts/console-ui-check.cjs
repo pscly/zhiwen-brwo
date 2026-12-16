@@ -222,6 +222,11 @@ function setupRoutes(page, opts){
     if (p === '/v1/console/overview'){
       if (!m.loggedIn) return bad(route, 401, 'UNAUTHENTICATED', '需要管理面板会话');
       if (m.overviewMode === 'missing') return bad(route, 404, 'NOT_FOUND', 'Not Found');
+      if (m.requestPending) {
+        const newcomer = {device_id:'zwd_test_pending00001',label:'新接入笔记本',hostname:'WIN-DEMO',platform:'Windows',
+          status:'pending',online:true,last_ip:'192.168.3.19',last_seen_ago:4,profiles:0,running:0,browsers:[]};
+        return json(route,{ok:true,data:{...OVERVIEW,machines:[...OVERVIEW.machines,newcomer]}});
+      }
       return json(route, { ok: true, data: OVERVIEW });
     }
     // ── 代理库（新增的「代理」视图）──
@@ -289,6 +294,11 @@ function setupRoutes(page, opts){
       return json(route, { ok: true, data: SECRETS });
     }
 
+    if (p === '/panel/api/devices/zwd_test_pending00001/approve' && method==='POST'){
+      m.approvals = (m.approvals || 0) + 1;
+      m.requestPending = false;
+      return json(route,{ok:true,data:{approved:true}});
+    }
     // 旧面板接口（兼容模式 + 设备操作）
     if (p === '/panel/api/stats'){
       return json(route, { ok: true, data: {
@@ -436,6 +446,37 @@ function setupRoutes(page, opts){
     (await page.locator('.kpi-val').allTextContents()).join(',') === '2,1,0,2,1',
     'got=' + (await page.locator('.kpi-val').allTextContents()).join(','));
 
+  check('桌面端 5 项统计在同一行',await page.locator('.kpi').evaluateAll(els => new Set(els.map(el=>el.offsetTop)).size===1));
+  check('顶部提供最新 Windows 安装版', (await page.locator('.machine-heading a').getAttribute('href')).endsWith('Windows-x64-setup.exe'));
+  await page.click('#copy-origin');
+  await page.waitForTimeout(180);
+  check('新客户端使用当前服务器地址',await page.evaluate(()=>navigator.clipboard.readText())===new URL(ORIGIN).origin);
+  await page.fill('#mach-query','10.0.0.');
+  check('按 IP 定位单台电脑',await cardB.isVisible() && !(await cardA.isVisible()));
+  await page.fill('#mach-query','不存在的设备');
+  check('没有匹配项时明确提示重置',await page.isVisible('#mach-no-match') && await page.isVisible('#mach-reset'));
+  await page.click('#mach-reset');
+  await page.click('.kpi[data-filter="online"]');
+  check('只显示已授权在线电脑',await cardA.isVisible() && !(await cardB.isVisible()));
+  await page.click('#mach-reset');
+  pxMocks.requestPending=true;
+  await page.click('#btn-refresh');
+  await page.waitForSelector('#pending-only',{timeout:4000});
+  check('待授权设备优先且不误算在线数',await page.locator('.mach').first().getAttribute('data-status')==='pending'
+    && await page.locator('[data-filter="online"] .kpi-val').innerText()==='1');
+  await page.click('#pending-only');
+  check('仅列出待批准电脑',await page.locator('.mach:visible').count()===1 && await page.isVisible('.mach:visible [data-act="approve"]'));
+  await page.screenshot({path:path.join(SHOT,'zhiwen-console-approval.png')});
+  await page.click('.mach:visible [data-act="approve"]');
+  await page.waitForSelector('#onboard',{state:'hidden',timeout:4000});
+  check('审批后恢复原列表且只发送一次',!pxMocks.requestPending && pxMocks.approvals===1 && await page.locator('.mach:visible').count()===2);
+  await page.click('[data-browsers="running"]');
+  check('运行中筛选排除离线机器上次状态',await page.locator('#br-list tbody tr').count()===1 && !(await page.textContent('#br-list')).includes('留在离线的那个'));
+  await page.selectOption('#br-status','');
+  await page.fill('#br-query','环境A');
+  check('按名称搜索浏览器环境',await page.locator('#br-list tbody tr').count()===1);
+  await page.fill('#br-query','');
+  await page.click('#tabs [data-view="machines"]');
   await cardA.locator('[data-act="copy-code"]').click();
   await page.waitForTimeout(250);
   let clip = '';
@@ -449,7 +490,7 @@ function setupRoutes(page, opts){
   check('没有 core_base 的机器：「打开控制台」被禁用并写明原因',
     (await cardB.locator('[data-r="open"]').getAttribute('href')) === null &&
     (await cardB.locator('[data-r="open"]').getAttribute('class')).includes('off') &&
-    ((await cardB.locator('[data-r="open"]').getAttribute('title')) || '').includes('core_base'));
+    ((await cardB.locator('[data-r="open"]').getAttribute('title')) || '').includes('未上报控制台地址'));
 
   check('环境名里的 <img onerror> 被转义：没有注入节点、脚本没被执行',
     (await page.evaluate(() => window.__xss === undefined)) &&
@@ -486,8 +527,8 @@ function setupRoutes(page, opts){
   const offRow = page.locator('#view-browsers tbody tr', { hasText: '留在离线的那个' });
   const offRowOk = await offRow.locator('.badge.ok').count();
   check('离线机器下那行不出现绿色 running 徽章', offRowOk === 0, 'ok 徽章数=' + offRowOk);
-  check('那一行确实写着「上次：running」',
-    (await offRow.textContent()).includes('上次：'), await offRow.textContent());
+  check('那一行确实写着「上次：运行中」',
+    (await offRow.textContent()).includes('上次：运行中'), await offRow.textContent());
 
   console.log('\n— D. 代理视图（服务器与用户机共享的代理库）—');
   await page.click('#tabs .tab[data-view="proxies"]');
@@ -704,6 +745,7 @@ function setupRoutes(page, opts){
   console.log('\n— H. 截图（桌面 1440×900）—');
   await page.click('#tabs .tab[data-view="machines"]');
   await page.waitForTimeout(300);
+  await page.waitForTimeout(2700);
   const shotDesktop = path.join(SHOT, 'zhiwen-console-desktop-1440x900.png');
   await page.screenshot({ path: shotDesktop, fullPage: false });
   check('桌面截图已生成', fs.existsSync(shotDesktop) && fs.statSync(shotDesktop).size > 20000);
@@ -717,6 +759,7 @@ function setupRoutes(page, opts){
   check('窄屏下卡片竖排（同 x、上下排开）', stacked, JSON.stringify(cardBoxes.map(b => [Math.round(b.x), Math.round(b.y), Math.round(b.width)])));
   const shotNarrow = path.join(SHOT, 'zhiwen-console-narrow-420x900.png');
   await page.screenshot({ path: shotNarrow, fullPage: false });
+  check('窄屏的机器页没有横向溢出',await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   check('窄屏截图已生成', fs.existsSync(shotNarrow) && fs.statSync(shotNarrow).size > 15000);
 
   await page.click('#tabs .tab[data-view="browsers"]');

@@ -156,6 +156,8 @@ def _default_root() -> Path:
 
 @dataclass
 class Settings:
+    # 仅嵌入式桌面端设置。桌面已有注册和心跳，避免同一设备重复上报。
+    desktop_heartbeat: bool = field(default=False, init=False, repr=False)
     # ── 基础 ────────────────────────────────────────────
     root: Path = field(default_factory=lambda: Path(_env("ZW_ROOT") or _default_root()))
     node_id: str = field(default_factory=lambda: _env("ZW_NODE_ID") or socket.gethostname())

@@ -49,7 +49,6 @@ from .leases import LeaseBusy, ProfileLease, operation
 logger = logging.getLogger("zw.sync")
 
 # 跨机要搬的环境设置由 manager 统一定义，避免两处清单漂移
-_PORTABLE_FIELDS = mgr.PORTABLE_FIELDS
 _portable = mgr.portable_fields
 
 
@@ -80,11 +79,11 @@ def _password(password: str | None) -> str:
 
 
 @contextlib.contextmanager
-def _sync_lease(pid: str):
+def _sync_lease(pid: str, *, remote: bool = True):
     """与本进程正在使用该环境的浏览器共享租约，串行化同一环境的请求。"""
     with operation(pid):
         try:
-            guard = ProfileLease.acquire(mgr.profile_dir(pid), "sync", remote=True)
+            guard = ProfileLease.acquire(mgr.profile_dir(pid), "sync", remote=remote)
         except LeaseBusy as exc:
             raise SyncError("PROFILE_BUSY", str(exc), status=409) from exc
         except HubError as exc:
@@ -144,8 +143,8 @@ def _push_locked(p: dict[str, Any], hub: HubClient, guard: ProfileLease, pw: str
         if latest and latest.get("key_fp") and latest["key_fp"] != pw_fp:
             raise SyncError("KEY_FINGERPRINT_MISMATCH", "主密码与远端快照不一致，已停止推送", status=412)
         # 上传成功但发布前断线会留下无指针的块。跳过占用的编号，绝不覆盖或直接发布残块。
-        occupied = hub.list_revisions(p["id"])
-        revision = max([local_rev, remote_rev] + [int(item["revision"]) for item in occupied]) + 1
+        occupied = hub.highest_occupied(p["id"])
+        revision = max(local_rev, remote_rev, occupied) + 1
 
         # 1) 保证运行中才能读明文 cookie
         ws = mgr.local_ws(p)
@@ -270,8 +269,8 @@ def diff(ref: str, password: str | None = None) -> dict[str, Any]:
     if not s.hub_url:
         out["hint"] = "没有配置 ZW_HUB_URL，同步不可用"
         return out
-    hub = _hub()
-    latest = hub.latest(p["id"])
+    with contextlib.closing(_hub()) as hub:
+        latest = hub.latest(p["id"])
     if latest:
         out["remote_revision"] = latest.get("revision")
         out["remote_size"] = latest.get("size")
@@ -291,41 +290,39 @@ def diff(ref: str, password: str | None = None) -> dict[str, Any]:
 
 
 # ── 拉取 ──────────────────────────────────────────────────
-def _read_missing(ref: str, pw: str, hub: HubClient, revision: int | None) -> bundle.Manifest:
-    """本地没有这个环境时，从 hub 的 manifest 建一个同 id 的本地环境。
+def validate_import_id(pid: str) -> None:
+    """先校验目录名，再构建任何本地路径。Windows 设备保留名也不能当作文件夹。"""
+    if (not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", pid)
+            or re.fullmatch(r"(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])", pid)):
+        raise mgr.ProfileError("INVALID_ID", "请使用有效的环境编号。")
 
-    这是"新机器第一次拿到某个环境"的必经路径 —— 没有它，跨机同步只能在已经存在的环境之间搬。
-    """
-    if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", ref):
-        raise SyncError("INVALID_ID", "首次拉取请使用有效的远端环境编号")
-    latest = hub.latest(ref)
-    if latest is None:
-        raise SyncError("NO_REMOTE", f"同步中心上没有 {ref} 的任何版本", status=404)
-    blob, _ = hub.get_blob(ref, int(revision or latest["revision"]))
-    key_fp = bundle.inspect_blob(blob)["key_fp"]
+
+def _download(pid: str, pw: str, hub: HubClient, rev: int) -> tuple[bytes, bundle.Manifest]:
+    blob, _ = hub.get_blob(pid, rev)
     try:
-        _raw, man = bundle.unpack(blob, pw, expected_key_fp=key_fp)
+        key_fp = bundle.inspect_blob(blob)["key_fp"]
+        raw, man = bundle.unpack(blob, pw, expected_key_fp=key_fp)
     except bundle.BundleError as exc:
-        raise SyncError(exc.code, f"无法导入 {ref}：{exc.message}", status=412) from exc
-    if man.profile_id and man.profile_id != ref:
-        raise SyncError("HUB_BAD_RESPONSE", "快照与请求的环境编号不一致", status=502)
-    return man
+        raise SyncError(exc.code, exc.message, status=412) from exc
+    if man.profile_id != pid or man.revision != rev:
+        raise SyncError("HUB_BAD_RESPONSE", "快照的环境编号或版本不匹配，未写入本地", status=502)
+    return raw, man
 
 
-def _import_missing(ref: str, man: bundle.Manifest) -> dict[str, Any]:
-    payload = _payload_from_manifest(man, ref)
-    created = mgr.create_profile(payload, profile_id=man.profile_id or ref)
-    # 注意：这里**不**设置 sync_revision —— 设了会让后面的 noop 判断误以为"已经同步过"，
-    # 结果跳过真正的解包步骤，本地拿到一个空环境。revision 只在真正落盘之后才写。
-    mgr._update(created["id"], sync_state="dirty")
-    logger.info("从同步中心导入环境 name=%s id=%s v%s", created["name"], created["id"], man.revision)
-    return mgr.get_profile(created["id"])
+def _target_revision(hub: HubClient, pid: str, revision: int | None) -> int:
+    latest = hub.latest(pid)
+    if latest is None:
+        raise SyncError("NO_REMOTE", "同步中心还没有这个环境的快照。", status=404)
+    if not isinstance(latest, dict) or type(latest.get("revision")) is not int or latest["revision"] < 1:
+        raise SyncError("HUB_BAD_RESPONSE", "无法确认远端版本，已停止拉取", status=502)
+    if revision is not None and (type(revision) is not int or revision < 1):
+        raise SyncError("INVALID_REVISION", "版本号必须是正整数")
+    return revision or latest["revision"]
 
 
 def _payload_from_manifest(man: bundle.Manifest, ref: str) -> dict[str, Any]:
     """把包内 manifest 还原成 create_profile 能吃的 payload。"""
     fp = man.fingerprint or {}
-    meta = man.profile or {}
     payload: dict[str, Any] = {
         "name": man.name or ref,
         "note": f"从同步中心导入（来源 {man.source_node or '未知'}，版本 v{man.revision}）",
@@ -339,10 +336,6 @@ def _payload_from_manifest(man: bundle.Manifest, ref: str) -> dict[str, Any]:
         "fp_lang": fp.get("lang") or "",
         "extensions": [e.get("slug") or e.get("path") for e in (man.extensions or []) if isinstance(e, dict)],
     }
-    for key in _PORTABLE_FIELDS:
-        if key in meta and meta[key] not in (None, "", []):
-            payload[key] = meta[key]
-    # 上面 extensions 已从扩展清单取过；若 profile_meta 里也有，以 profile_meta 为准
     return payload
 
 
@@ -364,142 +357,136 @@ def pull(
                 raise
             pid = ref
         with operation(pid):
-            missing = None
-            try:
-                p = mgr.get_profile(pid)
-            except mgr.ProfileError:
+            profile = mgr._profile_by_id(pid)
+            prepared = None
+            if profile is None:
                 if not create_if_missing:
-                    raise
-                # 先验证主密码，再创建环境目录。未抢到租约不能留下空环境。
-                missing = _read_missing(pid, pw, hub, revision)
+                    raise mgr.ProfileError("PROFILE_NOT_FOUND", "本机没有这个环境。", 404)
+                validate_import_id(pid)
+                # 首次拉取必须先验密再创建本地租约文件。持锁后再核对版本，避免重复下载大快照。
+                prepared = _download(pid, pw, hub, _target_revision(hub, pid, revision))
             with _sync_lease(pid) as guard:
-                if missing is not None:
-                    p = _import_missing(pid, missing)
-                return _pull_locked(p, hub, guard, pw, revision, write_cookies, force,
-                                    missing is not None, apply_settings)
+                target = _target_revision(hub, pid, revision)
+                if prepared and (target != prepared[1].revision or mgr._profile_by_id(pid) is not None):
+                    raise SyncError("SYNC_BASE_CHANGED", "下载期间环境或远端版本发生变化，请重新拉取。", 409)
+                if profile and target == profile.get("sync_revision") and not force:
+                    return {"profile_id": pid, "name": profile["name"], "revision": target,
+                            "noop": True, "reason": "本地已经是这个版本"}
+                try:
+                    raw, man = prepared or _download(pid, pw, hub, target)
+                except SyncError as exc:
+                    if profile and exc.code == "KEY_FINGERPRINT_MISMATCH":
+                        mgr._update(pid, sync_state="key_mismatch")
+                    get_db().audit("sync.pull", pid, result="fail", error=exc.code)
+                    raise
+                return restore_snapshot(pid, profile, raw, man, guard, password_fp=crypto.password_fingerprint(pw),
+                                        write_cookies=write_cookies, apply_settings=apply_settings)
 
 
-def _pull_locked(p: dict[str, Any], hub: HubClient, guard: ProfileLease, pw: str,
-                 revision: int | None, write_cookies: bool, force: bool,
-                 imported: bool, apply_settings: bool) -> dict[str, Any]:
-    s = get_settings()
-    latest = hub.latest(p["id"])
-    if latest is None:
-        raise SyncError(
-            "NO_REMOTE",
-            f"hub 上还没有 {p['name']} 的任何版本" if force else f"hub 上还没有 {p['name']} 的任何版本，先在这台机器 push 一次",
-            status=404,
-        )
-    target_rev = int(revision or latest["revision"])
-    local_rev = int(p.get("sync_revision") or 0)
-    if target_rev == local_rev and not force and not imported:
-        return {"profile_id": p["id"], "name": p["name"], "revision": local_rev, "noop": True, "reason": "本地已经是这个版本"}
-
-    staging = s.staging_dir / f"{p['id']}.{target_rev}.{uuid.uuid4().hex[:6]}"
-    was_running = p["state"] == "running"
-    backup: Path | None = None
+def restore_snapshot(pid: str, existing: dict[str, Any] | None, raw: bytes, manifest: bundle.Manifest,
+                     guard: ProfileLease, *, offline: bool = False, password_fp: str = "",
+                     write_cookies: bool = True, apply_settings: bool = True) -> dict[str, Any]:
+    """本地导入与跨机拉取共用一套恢复事务。调用者已验密并取得本环境的操作锁和租约。"""
+    if existing and existing["state"] in ("starting", "stopping"):
+        raise mgr.ProfileError("STATE_CONFLICT", "环境正在启停，请等它稳定后重试。", 409)
+    if existing and existing["ephemeral"]:
+        raise mgr.ProfileError("EPHEMERAL_PROTECTED", "请先将临时环境另存为普通环境。", 409)
+    seed = int((manifest.fingerprint or {}).get("seed") or 0)
+    if existing and seed and int(existing["fp_seed"]) != seed:
+        raise mgr.ProfileError("SEED_IMMUTABLE", "快照与本机环境的指纹种子不同。未覆盖现有环境，请先核对来源。")
+    settings = mgr.resolve_snapshot_settings(manifest.profile or {}) if apply_settings else {}
+    stage = get_settings().staging_dir / f"{pid}.{uuid.uuid4().hex}"
+    udd = mgr.udd_path(pid)
+    revision = manifest.revision
+    was_running = bool(existing and existing["state"] == "running")
+    previous_rev = int((existing or {}).get("sync_revision") or 0)
+    backup = mgr.profile_dir(pid) / f"udd.bak.{'import' if offline else previous_rev}.{time.time_ns()}"
+    changes = dict(settings)
+    if offline:
+        changes["sync_state"] = "dirty"
+    else:
+        changes.update(sync_revision=revision, sync_key_fp=password_fp, sync_state="clean")
     try:
-        blob, _headers = hub.get_blob(p["id"], target_rev)
-        key_fp_header = bundle.inspect_blob(blob)["key_fp"]
-        pw_fp = crypto.password_fingerprint(pw)
-
-        # ── 硬门禁：先验指纹，再解任何东西 ──
-        try:
-            raw, manifest = bundle.unpack(blob, pw, expected_key_fp=key_fp_header)
-        except bundle.BundleError as exc:
-            mgr._update(p["id"], sync_state="key_mismatch")
-            get_db().audit("sync.pull", p["id"], result="fail", error=f"{exc.code}: {exc.message}")
-            raise SyncError(
-                exc.code,
-                f"{exc.message}\n提示：包内指纹 {key_fp_header}，说明它不是用当前主密码加密的。"
-                "请确认 ZW_SYNC_PASSWORD 是否正确。",
-                status=412,
-            ) from exc
-
-        if manifest.profile_id != p["id"] or manifest.revision != target_rev:
-            raise SyncError("HUB_BAD_RESPONSE", "快照的环境编号或版本不匹配，未写入本地", status=502)
-        # ── 解到 staging，不碰正式目录 ──
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        root = bundle.extract_to(raw, staging)
-        cookies, storage, man = bundle.read_side_files(staging)
-
+        extracted = bundle.extract_to(raw, stage)
+        cookies, storage, meta = bundle.read_side_files(stage)
+        if (meta.get("profile_id") != manifest.profile_id or meta.get("revision") != revision
+                or len(cookies) != manifest.cookie_count or sorted(storage) != sorted(manifest.storage_origins)):
+            raise SyncError("IMPORT_INVALID", "快照清单和会话数据不一致，未覆盖环境。")
+        if not existing and udd.exists() and any(udd.iterdir()):
+            raise mgr.ProfileError("STATE_CONFLICT", "目标目录有未登记的数据。请先备份并核对，暂不写入。", 409)
         guard.check()
-        if was_running:
-            mgr.stop(p["id"])
-
-        # ── 原子换目录 ──
-        guard.check()
-        udd = mgr.udd_path(p["id"])
-        backup = mgr.profile_dir(p["id"]) / f"udd.bak.{local_rev or 0}.{time.time_ns()}"
-        if udd.exists():
-            os_rename(udd, backup)
+        p = existing
+        swapped = False
+        updated = False
+        temporary_run = False
+        report = None
         try:
-            os_rename(root, udd)
-        except OSError:
-            # Windows 上杀毒软件等可能短暂锁住 staging，先恢复原目录再报错。
-            if backup.exists() and not udd.exists():
-                os_rename(backup, udd)
-            raise
-
-        fields: dict[str, Any] = {
-            "sync_revision": target_rev,
-            "sync_key_fp": pw_fp,
-            "sync_state": "clean",
-            "fp_seed": int(man.get("fingerprint", {}).get("seed") or p["fp_seed"]),
-        }
-        if apply_settings and isinstance(man.get("profile"), dict):
-            for key in _PORTABLE_FIELDS:
-                if key in man["profile"] and man["profile"][key] not in (None, "", []):
-                    fields[key] = man["profile"][key]
-        cookie_report: dict[str, Any] | None = None
-        try:
-            mgr._update(p["id"], **fields)
+            if p is None:
+                payload = _payload_from_manifest(manifest, pid)
+                payload.update(settings)
+                if offline:
+                    payload["note"] = "从本地备份导入"
+                p = mgr.create_profile(payload, profile_id=pid)
+            if was_running:
+                mgr.stop(pid)
+            guard.check()
+            if udd.exists():
+                if existing:
+                    os_rename(udd, backup)
+                else:
+                    udd.rmdir()  # 仅移除创建时生成的空目录
+            os_rename(extracted, udd)
+            swapped = True
+            mgr._update(pid, **changes)
+            updated = True
             if write_cookies and (cookies or storage):
-                cookie_report = _apply_cookies(p, cookies, storage)
-                if (cookie_report.get("ok") is False or cookie_report.get("fail")
-                        or any("error" in row for row in cookie_report.get("storage", {}).values())):
-                    raise SyncError("SYNC_RESTORE_FAILED", "部分会话数据写回失败，已中止拉取", status=502)
-            if was_running and mgr.get_profile(p["id"])["state"] != "running":
-                mgr.start(p["id"])
-            elif not was_running and mgr.get_profile(p["id"])["state"] == "running":
-                mgr.stop(p["id"])
+                temporary_run = not was_running
+                report = _apply_cookies(p, cookies, storage)
+                if (report.get("ok") is False or report.get("fail")
+                        or any("error" in row for row in report.get("storage", {}).values())):
+                    raise SyncError("SYNC_RESTORE_FAILED", "会话数据未完整写入，已中止恢复。", 502)
+            if was_running and mgr.get_profile(pid)["state"] != "running":
+                mgr.start(pid)
+            elif temporary_run:
+                mgr.stop(pid)
             guard.check()
         except Exception:
-            # 会话与目录必须同时恢复。保留旧目录直到写回成功，失败后允许原版本重试。
-            if mgr.get_profile(p["id"])["state"] in ("running", "starting"):
-                mgr.stop(p["id"])
-            os_rename(udd, root)
-            if backup.exists():
-                os_rename(backup, udd)
-            mgr._update(p["id"], **{key: p[key] for key in fields})
-            if was_running:
-                with contextlib.suppress(Exception):
-                    mgr.start(p["id"])
+            if p is not None:
+                if swapped and mgr.get_profile(pid)["state"] in ("running", "starting"):
+                    mgr.stop(pid)
+                if swapped:
+                    os_rename(udd, extracted)
+                if backup.exists():
+                    os_rename(backup, udd)
+                if existing:
+                    if updated:
+                        mgr._update(pid, **{key: existing[key] for key in changes})
+                    if was_running and mgr.get_profile(pid)["state"] != "running":
+                        with contextlib.suppress(Exception):
+                            mgr.start(pid)
+                else:
+                    # 只能撤回本次刚插入的那行，不递归删除目录，也不触碰之前的同名环境。
+                    with get_db().conn() as conn:
+                        conn.execute("DELETE FROM profiles WHERE id=? AND created_at=?", (pid, p["created_at"]))
+                    with contextlib.suppress(OSError):
+                        udd.rmdir()
             raise
-
-        get_db().audit("sync.pull", p["id"], detail={"revision": target_rev, "files": len(man.get("files", [])), "cookies": len(cookies)})
-        logger.info("拉取成功 name=%s rev=%s files=%s cookies=%s", p["name"], target_rev, len(man.get("files", [])), len(cookies))
-        _prune_backups(mgr.profile_dir(p["id"]))
-
-        out = {
-            "profile_id": p["id"],
-            "name": p["name"],
-            "revision": target_rev,
-            "files": len(man.get("files", [])),
-            "cookies": len(cookies),
-            "cookie_report": cookie_report,
-            "pw_fp": pw_fp,
-            "backup": str(backup) if backup and backup.exists() else None,
-            "was_running": was_running,
-            "imported": imported,
-            "settings_applied": bool(apply_settings and man.get("profile")),
-            "skipped": man.get("skipped", []),
+        mgr._SIZE_CACHE.pop(pid, None)
+        action = "profile.import" if offline else "sync.pull"
+        get_db().audit(action, pid, detail={"revision": revision, "files": len(manifest.files), "cookies": len(cookies)})
+        if not offline:
+            with contextlib.suppress(OSError):
+                _prune_backups(mgr.profile_dir(pid))
+        logger.info("恢复成功 name=%s rev=%s files=%s cookies=%s", p["name"], revision, len(manifest.files), len(cookies))
+        return {
+            "profile_id": pid, "name": p["name"], "revision": revision,
+            "files": len(manifest.files), "cookies": len(cookies), "cookie_report": report,
+            "pw_fp": password_fp, "backup": str(backup) if backup.exists() else None,
+            "was_running": was_running, "imported": existing is None,
+            "settings_applied": bool(apply_settings and manifest.profile), "skipped": manifest.skipped,
         }
-        return out
     finally:
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 def _apply_cookies(p: dict[str, Any], cookies: list[dict[str, Any]], storage: dict[str, Any]) -> dict[str, Any]:
@@ -527,7 +514,8 @@ def os_rename(src: Path, dst: Path) -> None:
 
 
 def _prune_backups(pdir: Path, keep: int = 2) -> None:
-    backups = sorted(pdir.glob("udd.bak.*"), key=lambda x: x.stat().st_mtime, reverse=True)
+    backups = sorted((p for p in pdir.glob("udd.bak.*") if re.fullmatch(r"udd\.bak\.\d+\.\d+", p.name)
+                      and p.is_dir() and not p.is_symlink()), key=lambda x: x.stat().st_mtime_ns, reverse=True)
     for old in backups[keep:]:
         shutil.rmtree(old, ignore_errors=True)
 
@@ -537,33 +525,34 @@ def remote_list() -> list[dict[str, Any]]:
     s = get_settings()
     if not s.hub_url:
         raise SyncError("HUB_NOT_CONFIGURED", "没有配置同步中心地址（ZW_HUB_URL），无法列出远端环境", status=400)
-    return _hub().index()
+    with contextlib.closing(_hub()) as hub:
+        return hub.index()
 
 
 def remote_history(ref: str) -> dict[str, Any]:
     p = mgr.get_profile(ref)
-    hub = _hub()
-    return {
-        "profile_id": p["id"],
-        "name": p["name"],
-        "local_revision": int(p.get("sync_revision") or 0),
-        "remote": hub.list_revisions(p["id"]),
-        "latest": hub.latest(p["id"]),
-    }
+    with contextlib.closing(_hub()) as hub:
+        return {
+            "profile_id": p["id"],
+            "name": p["name"],
+            "local_revision": int(p.get("sync_revision") or 0),
+            "remote": hub.list_revisions(p["id"]),
+            "latest": hub.latest(p["id"]),
+        }
 
 
 
 
 def remote_delete(profile_id: str, revision: int | None = None) -> dict[str, Any]:
     """删掉 hub 上的某个版本（或整个环境的所有版本）。"""
-    hub = _hub()
-    if revision is not None:
-        hub.delete_blob(profile_id, revision)
-        return {"deleted": True, "profile_id": profile_id, "revision": revision}
-    revs = [r["revision"] for r in hub.list_revisions(profile_id)]
-    for r in revs:
-        hub.delete_blob(profile_id, r)
-    return {"deleted": bool(revs), "profile_id": profile_id, "revisions": revs}
+    with contextlib.closing(_hub()) as hub:
+        if revision is not None:
+            hub.delete_blob(profile_id, revision)
+            return {"deleted": True, "profile_id": profile_id, "revision": revision}
+        revs = [r["revision"] for r in hub.list_revisions(profile_id)]
+        for r in revs:
+            hub.delete_blob(profile_id, r)
+        return {"deleted": bool(revs), "profile_id": profile_id, "revisions": revs}
 
 
 def push_all(password: str | None = None) -> dict[str, Any]:

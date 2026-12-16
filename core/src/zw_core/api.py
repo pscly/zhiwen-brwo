@@ -27,6 +27,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
@@ -59,6 +60,17 @@ class ApiError(Exception):
         self.message = message
         self.status = status
         self.hint = hint
+
+
+def _snapshot_password(request: Request, legacy: str | None) -> str | None:
+    """浏览器只使用请求头，保留旧客户端的查询参数兼容性。"""
+    encoded = request.headers.get("X-ZW-Sync-Password")
+    if not encoded:
+        return legacy
+    try:
+        return unquote(encoded, errors="strict")
+    except UnicodeDecodeError as exc:
+        raise ApiError("INVALID_INPUT", "主密码编码错误，请重新输入。") from exc
 
 
 def _err(code: str, message: str, status: int = 400, hint: str = "") -> JSONResponse:
@@ -1003,9 +1015,7 @@ def build_app() -> FastAPI:
         try:
             from zw_core import client as clientmod
 
-            cfg = clientmod.load_config()
-            cfg["shell_enabled"] = bool(body.enabled)
-            clientmod.save_config(cfg)
+            clientmod.update_config({"shell_enabled": bool(body.enabled)})
             persisted = True
         except Exception:
             # 源码直接跑 core（没有客户端配置）时不算错误
@@ -1562,7 +1572,7 @@ def build_app() -> FastAPI:
         # 导入是重活（Argon2 + 解包 + 写盘），丢线程池别卡事件循环
         import asyncio
 
-        return ok(await asyncio.to_thread(mgr.import_profile, raw, password))
+        return ok(await asyncio.to_thread(mgr.import_profile, raw, _snapshot_password(request, password)))
 
     @app.post(f"{API_PREFIX}/profiles/batch", tags=["环境"], dependencies=[Auth], summary="批量操作")
     def profiles_batch(body: BatchBody) -> dict[str, Any]:
@@ -1887,10 +1897,11 @@ def build_app() -> FastAPI:
         hub_error = ""
         if s.hub_url:
             try:
-                HubClient(s.hub_url, s.hub_token).health()
+                with contextlib.closing(HubClient(s.hub_url, s.hub_token)) as client:
+                    client.health()
                 hub_ok = True
-            except Exception as exc:
-                hub_error = str(exc)
+            except Exception:
+                hub_error = "暂时无法连接同步中心，请检查网络和服务器地址。"
         return ok({
             "hub_url": s.hub_url,
             "hub_configured": bool(s.hub_url),
@@ -1930,8 +1941,8 @@ def build_app() -> FastAPI:
         )
 
     @app.get(f"{API_PREFIX}/sync/{{ref}}/diff", tags=["同步"], dependencies=[Auth], summary="本地与远端差异")
-    def sync_diff(ref: str, password: str | None = None) -> dict[str, Any]:
-        return ok(syncsvc.diff(ref, password=password))
+    def sync_diff(ref: str, request: Request, password: str | None = None) -> dict[str, Any]:
+        return ok(syncsvc.diff(ref, password=_snapshot_password(request, password)))
 
     @app.get(f"{API_PREFIX}/sync/{{ref}}/history", tags=["同步"], dependencies=[Auth], summary="版本历史")
     def sync_history(ref: str) -> dict[str, Any]:
@@ -2017,8 +2028,8 @@ def build_app() -> FastAPI:
         hub_detail: Any = "未配置"
         if s.hub_url:
             try:
-                client = HubClient(s.hub_url, s.hub_token)
-                hub_detail = {"health": client.health(), "stats": client.stats()}
+                with contextlib.closing(HubClient(s.hub_url, s.hub_token)) as client:
+                    hub_detail = {"health": client.health(), "stats": client.stats()}
                 hub_ok = True
             except Exception as exc:
                 hub_detail = str(exc)

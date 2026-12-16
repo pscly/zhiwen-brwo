@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import os
 import socket
 import subprocess
@@ -435,3 +436,71 @@ def test_storage_only_pull_rolls_back_when_restore_fails(core_env, monkeypatch):
     assert err.value.code == "SYNC_RESTORE_FAILED"
     assert marker.read_text() == "keep"
     assert svc.mgr.get_profile(pid)["sync_revision"] == 0
+
+
+def test_first_pull_is_single_download_and_rolls_back_on_write_failure(core_env, monkeypatch, tmp_path):
+    from zw_core import config, db
+    from zw_core.services import sync as svc
+
+    pid = _make_profile("failed-first-pull")["id"]
+    svc.push(pid, password=PW, ensure_running=False)
+    calls = []
+    original = svc.HubClient.get_blob
+
+    def count(*args, **kwargs):
+        calls.append(args[1])
+        return original(*args, **kwargs)
+
+    def fail_swap(src, dst):
+        if dst == svc.mgr.udd_path(pid) and not src.name.startswith("udd.bak."):
+            raise PermissionError("模拟 Windows 文件被占用")
+        src.rename(dst)
+
+    try:
+        with monkeypatch.context() as m:
+            m.setenv("ZW_ROOT", str(tmp_path))
+            m.setattr(svc.HubClient, "get_blob", count)
+            m.setattr(svc, "os_rename", fail_swap)
+            config.reset_settings()
+            db.reset_db()
+            with pytest.raises(PermissionError):
+                svc.pull(pid, password=PW, write_cookies=False)
+            assert svc.mgr.list_profiles() == []
+            assert not svc.mgr.udd_path(pid).exists()
+            assert calls == [pid]
+    finally:
+        db.reset_db()
+        config.reset_settings()
+
+
+def test_pull_applies_explicitly_cleared_fields(core_env):
+    from zw_core.services import sync as svc
+
+    pid = _make_profile("clear-settings", tags=[], group_name="", extensions=[])["id"]
+    svc.push(pid, password=PW, ensure_running=False)
+    svc.mgr._update(pid, tags=["old"], group_name="old", extensions=["disabled"])
+    svc.pull(pid, password=PW, force=True, write_cookies=False)
+    after = svc.mgr.get_profile(pid)
+    assert (after["tags"], after["group_name"], after["extensions"]) == ([], "", [])
+
+
+def test_damaged_download_never_reaches_restore(core_env, monkeypatch):
+    from zw_core.services import sync as svc
+    from zw_core.services.hub import HubError
+
+    with closing(svc._hub()) as client:
+        monkeypatch.setattr(client, "_call", lambda *a: httpx.Response(
+            200, content=b"corrupt", headers={"X-ZW-Sha256": "0" * 64}))
+        with pytest.raises(HubError) as exc:
+            client.get_blob("p001", 1)
+        assert exc.value.code == "HUB_BAD_RESPONSE"
+
+
+def test_old_hub_still_reserves_listed_revisions(core_env, monkeypatch):
+    from zw_core.services import sync as svc
+
+    with closing(svc._hub()) as client:
+        monkeypatch.setattr(client, "_json", lambda *a: {"revisions": [{"revision": 2}]})
+        assert client.highest_occupied("p001") == 2
+        monkeypatch.setattr(client, "_json", lambda *a: {"revisions": [{"revision": 2}], "highest_occupied": 3})
+        assert client.highest_occupied("p001") == 3

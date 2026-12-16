@@ -263,6 +263,7 @@ def test_idle_reclaim_never_touches_connected_profiles(tmp_path, monkeypatch):
     p = mgr.create_profile({"name": "idle-test"})
     mgr._update(p["id"], state="running", cdp_port=29998, last_active_at=1.0)
     monkeypatch.setattr(engines, "probe", lambda port: True)     # 端口健康
+    monkeypatch.setattr(engines, "owner_for", lambda port, *args: 23456)  # 该环境拥有此监听进程
     stopped = {"n": 0}
     monkeypatch.setattr(mgr, "stop", lambda *a, **k: stopped.__setitem__("n", stopped["n"] + 1))
 

@@ -518,9 +518,10 @@ def test_delivery_checklist_is_not_stale():
     # 这里不跑那些脚本（太慢），而是校验"清单里写的数字 == 期望表里的数字"，
     # 期望表由人维护、并被对应脚本的实跑结果印证（门禁每次都跑）。
     expect = {
-        "console-ui-check": 93,
+        "console-ui-check": 105,
         "gui-check": 53,
-        "ui-check": 51,
+        "ui-check": 71,
+        "desktop-check": 19,
         "remote-console": 12,
         "tabs-check": 13,
         "gateway-check": 23,
@@ -654,7 +655,7 @@ def test_delivery_notes_counts_match_code():
         return mm.group(1) if mm else ""
 
     for label in ("ui-check", "gui-check", "gateway-check", "console-ui-check",
-                  "remote-console", "tabs-check"):
+                  "remote-console", "tabs-check", "desktop-check"):
         a, b = grab(text, label), grab(checklist, label)
         assert a, f"交付说明总表里找不到 {label} 的条数"
         assert b, f"验收清单里找不到 {label} 的条数"
