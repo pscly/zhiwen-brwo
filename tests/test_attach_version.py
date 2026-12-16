@@ -68,7 +68,7 @@ def test_take_over_only_kills_our_own_process():
 def test_take_over_reuses_existing_helpers():
     """复用 `engines.port_owner_pid` —— 别再写一套 netstat 解析。"""
     s = _src()
-    assert "from .services import engines as _engines" in s
+    assert "from zw_core.services import engines as _engines" in s
     assert "_engines.port_owner_pid(port)" in s
 
 
