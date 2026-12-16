@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import secrets
 import socket
 import tempfile
 import threading
@@ -28,19 +29,37 @@ def check(condition, message):
     print("通过   " + message, flush=True)
 
 
+def hold_preferred_port(held, span):
+    """留住首选端口模拟占用，先确认同组回退端口空闲。"""
+    # 端口 0 通常分配到动态端口区。相邻端口会被其他测试的出站连接消耗，
+    # 甚至来不及交给本机服务。测试只在回环上尝试绑定，不连接其他服务。
+    for _ in range(32):
+        base = 25000 + secrets.randbelow(6000 // span) * span
+        try:
+            with contextlib.ExitStack() as checks:
+                for port in range(base + 1, base + span):
+                    sock = checks.enter_context(socket.socket())
+                    sock.bind(("127.0.0.1", port))
+                held.bind(("127.0.0.1", base))
+        except OSError:
+            continue
+        return base
+    raise RuntimeError("桌面测试找不到空闲的连续回环端口")
+
+
 def main():
     # 脚本通常从工作目录执行。切走可避免用户自定义 .env 覆盖临时服务。
     for key in list(os.environ):
         if key.startswith("ZW_"):
             del os.environ[key]
     with tempfile.TemporaryDirectory(prefix="zw-desktop-") as tmp, contextlib.chdir(tmp), socket.socket() as held:
-        held.bind(("127.0.0.1", 0))
-        port = held.getsockname()[1]
         os.environ.update(ZW_CLIENT_HOME=str(Path(tmp) / "client"), ZW_ROOT=str(Path(tmp) / "data"),
-                          ZW_HOST="127.0.0.1", ZW_PORT=str(port), ZW_SHELL_ENABLED="false",
+                          ZW_HOST="127.0.0.1", ZW_SHELL_ENABLED="false",
                           ZW_ENGINE_AUTO_INSTALL="false", ZW_OPEN_DETECT_ON_START="false")
         from zw_core import gui, client, gui_profiles as gp
 
+        port = hold_preferred_port(held, client.LocalCore.PORT_SCAN)
+        os.environ["ZW_PORT"] = str(port)
         real_mainloop = tk.Tk.mainloop
         started, enrollments, opened, dialogs, errors, clocks = [], [], [], [], [], []
         release = threading.Event()
@@ -170,7 +189,11 @@ def main():
                 elif time.monotonic() > pending[2]:
                     sizes = [(type(w).__name__, w.winfo_ismapped(), w.winfo_geometry())
                              for w in walk(root) if isinstance(w, (ttk.Entry, gp.ProfilePanel))]
-                    raise RuntimeError(f"界面等待超时 {pending[0]}，窗口 {root.winfo_geometry()}，布局 {sizes}")
+                    states = ("连接中…", "设备未获授权", "等待服务器授权", "已连接",
+                              "本机服务启动失败", "连接出错", "连接超时", "服务器未连接")
+                    phase = next((label for label in states if shown(label)), "未知")
+                    raise RuntimeError(f"界面等待超时 {pending[0]}，状态 {phase}，注册 {len(enrollments)} 次，"
+                                       f"打开控制台 {len(opened)} 次，窗口 {root.winfo_geometry()}，布局 {sizes}")
                 root.after(75, tick)
 
             root.report_callback_exception = handle_error

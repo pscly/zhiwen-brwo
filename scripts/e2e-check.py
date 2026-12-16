@@ -54,6 +54,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -124,6 +125,13 @@ def cleanup(prefix: str) -> None:
 
 
 def main() -> int:
+    # 干净的 Windows 运行器可能只有 TEMP / TMP，当前盘根目录下没有 /tmp。
+    # 每次检查独占一个目录，避免并行任务读到彼此的扩展文件。
+    with tempfile.TemporaryDirectory(prefix="zw-e2e-") as scratch:
+        return run_checks(Path(scratch))
+
+
+def run_checks(scratch: Path) -> int:
     print(f"目标：{CORE}    令牌：{'已配置' if TOKEN else '未配置（仅回环）'}")
     print()
     print("== 1. 就绪 ==")
@@ -270,8 +278,8 @@ def main() -> int:
     check("环境日志可读", st == 200, str(tabs)[:200])
 
     print("== 8. 扩展库 ==")
-    ext_dir = Path(os.environ.get("TMPDIR", "/tmp")) / "zw-e2e-ext"
-    ext_dir.mkdir(exist_ok=True)
+    ext_dir = scratch / "extension"
+    ext_dir.mkdir()
     (ext_dir / "manifest.json").write_text('{"manifest_version":3,"name":"E2E 测试扩展","version":"0.0.1"}', encoding="utf-8")
     (ext_dir / "sw.js").write_text("// noop\n", encoding="utf-8")
     st, inst = call("POST", "/api/v1/extensions/install", {"path": str(ext_dir)})
@@ -349,7 +357,7 @@ def main() -> int:
             zf.writestr("sw.js", "// noop")
         crx = (b"Cr24" + (3).to_bytes(4, "little") + (1310).to_bytes(4, "little")
                + b"\x00" * 1310 + buf.getvalue())
-        crx_file = Path(os.environ.get("TMPDIR", "/tmp")) / "zw-e2e-store.crx"
+        crx_file = scratch / "store.crx"
         crx_file.write_bytes(crx)
         st, inst2 = call("POST", "/api/v1/extensions/install",
                          {"path": str(crx_file), "as_default": True})

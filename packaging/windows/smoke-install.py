@@ -39,6 +39,27 @@ def wait_until(check, reason, timeout=75):
     raise AssertionError(reason)
 
 
+def check_e2e_report(report):
+    """只展示检查项和代码位置。CI 不能照抄调用参数、服务响应或异常内容。"""
+    summary = re.search(r"^通过 (\d+) 项，失败 (\d+) 项，跳过 (\d+) 项$", report.stdout, re.M)
+    for line in report.stdout.splitlines():
+        if line.lstrip().startswith(("❌", "⚠")):
+            print(line.partition(" — ")[0])
+    if summary:
+        print(summary[0])
+    if report.returncode or not summary or int(summary[1]) < 70 or int(summary[2]):
+        def last(pattern, output):
+            matches = re.findall(pattern, output, re.M)
+            return matches[-1] if matches else "?"
+
+        phase = last(r"^== (\d+(?:\.\d+)*)\. ", report.stdout)
+        frame = last(r'File "[^"\r\n]*e2e-check\.py", line (\d+)', report.stderr)
+        kind = last(r"^([a-zA-Z_]\w{0,48}(?:Error|Exception)):", report.stderr)
+        raise AssertionError(f"安装版端到端验收未通过，退出码 {report.returncode}，"
+                             f"阶段 {phase}，e2e-check.py 第 {frame} 行，异常类型 {kind}")
+    assert "✅ 推送" in report.stdout and "✅ 错主密码" in report.stdout, "成品未实测同步"
+
+
 def live_desktop(binary, portable, env, config, version):
     """实装后的桌面入口连接临时 Hub。仅操作本次启动的测试窗口。"""
     import ctypes
@@ -98,15 +119,12 @@ def live_desktop(binary, portable, env, config, version):
             assert len(http.get(local + "/api/v1/profiles").json()["data"]["profiles"]) == 1
             print("重复启动与运行中独立自检通过")
             # 只针对刚安装到临时目录的程序和独立 Hub。不要把测试请求、密钥或会话内容输出到 CI 日志。
+            if not Path(os.environ.get("TMPDIR", "/tmp")).is_dir():
+                print("无预设 TMPDIR 或 /tmp，使用系统临时目录实测扩展安装")
             report = subprocess.run(
                 [sys.executable, "scripts/e2e-check.py"], env=client_env, capture_output=True,
                 text=True, encoding="utf-8", errors="replace", timeout=360)
-            summary = re.search(r"通过 (\d+) 项，失败 (\d+) 项，跳过 (\d+) 项", report.stdout)
-            for line in report.stdout.splitlines():
-                if "❌" in line or "跳过" in line or "通过 " in line:
-                    print(line.split(" — ")[0])
-            assert report.returncode == 0 and summary and int(summary[1]) >= 70, "安装版端到端验收未通过"
-            assert "✅ 推送" in report.stdout and "✅ 错主密码" in report.stdout, "成品未实测同步"
+            check_e2e_report(report)
             assert http.get(local + "/api/v1/stats").json()["data"]["running"] == 0
             assert len(http.get(local + "/api/v1/profiles").json()["data"]["profiles"]) == 1
             print("Windows 成品已实测真实浏览器、开关窗口、数据导入导出和跨机推送")
