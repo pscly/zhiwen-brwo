@@ -3,9 +3,11 @@
 > 个人专用的**指纹浏览器机群管理器**：在一台机器上管理任意多个隔离的浏览器环境，把调试端口安全地给局域网用，并且能在多台电脑之间同步登录态。
 > 全中文文档 · AI 原生（MCP + 自描述端点）· Windows / Linux 双平台 · 局域网内零 HTTPS 依赖
 
-版本 **0.2.0**。相对 0.1.0 修了 20 多个真实缺陷、补了代理库/扩展库/分组/导出导入/指纹体检/网段白名单等能力，
-并把控制台重写成可用的一体化面板。逐条清单见 [CHANGELOG](CHANGELOG.md)，
-"哪些验过、哪些没验"见 [09-交接说明](docs/09-交接说明.md)。
+当前版本 **0.8.41**。最近一版的内容：Windows 任务栏按环境独立分组并在图标底部显示短字徽标；
+SOCKS5 环境限制 Chromium 本地 DNS 解析并支持直接导入 `socks5h://`；新增 `ZW_SOFTWARE_GL`（默认关闭）
+在无显卡机器上恢复 WebGL；扩展库目录固定不再随版本漂移、扩展 ID 推导修正为 Windows 的 UTF-16LE 编码，
+并新增 `POST /api/v1/maintenance/extensions/repair` 迁移历史存储。逐条清单见 [CHANGELOG](CHANGELOG.md)，
+当前验收状态见 [v0.8.41 交付说明](docs/交付说明-v0.8.41.md)。
 
 ---
 
@@ -140,15 +142,16 @@ Chromium 的 `--proxy-server` **不支持用户名密码**：写成 `http://user
 
 ## 已验证 / 未验证
 
-> 下表是**真跑过**的结果。测试环境：Ubuntu 24.04 / 14 核 / 28G / 无 GPU，Chromium 150；
-> 跨机部分是 192.168.3.6 ↔ 192.168.3.5 两台真机器，中间过真实局域网。
+> 下表是**真跑过**的结果。测试环境：Linux（Ubuntu 24.04）+ Windows 云电脑（192.168.12.162，
+> ungoogled-chromium 157）；跨机部分是 192.168.3.6 ↔ 192.168.3.5 两台真机器，中间过真实局域网。
+> 最近一次全量门禁（九项）见 [v0.8.41 交付说明](docs/交付说明-v0.8.41.md)。
 
 | 项 | 结果 |
 |---|---|
-| 单元测试 | ✅ **142 项**全通过（`pytest tests -q`，需先装 dev 依赖，见下） |
-| 单机全能力自检 | ✅ **63 项**通过、0 失败、3 项按环境跳过（`scripts/e2e-check.py`） |
+| 单元测试 | ✅ **771 passed / 2 skipped（共 773 项）**（`pytest tests -q`，需先装 dev 依赖，见下） |
+| 单机全能力自检 | ✅ **69 项**通过、0 失败、4 项按环境跳过（未配 hub；配了 hub 为 73/0/3）（`scripts/e2e-check.py`） |
 | 跨机端到端（两台真机器 + 真 hub） | ✅ **30 项**全通过（`scripts/e2e-cross-machine.py`） |
-| 网关接管（Playwright over CDP） | ✅ **20 项**全通过（`scripts/gateway-check.cjs`） |
+| 网关接管（Playwright over CDP） | ✅ **23 项**全通过（`scripts/gateway-check.cjs`） |
 | Web 控制台 | ✅ 七个视图 + 新建表单 + 详情抽屉，深色/浅色两套主题，真实浏览器点通、console 零报错 |
 | 建环境 → 启动浏览器 → 拿 CDP → 地址重写 | ✅ |
 | cookie 写 / 读 / netscape 导出 / 清空 | ✅ |
@@ -160,18 +163,18 @@ Chromium 的 `--proxy-server` **不支持用户名密码**：写成 `http://user
 | 导出 `.zwp` → 删除 → 导入还原 | ✅ |
 | 代理库增删查 + 出口检测 + 凭据不泄漏 | ✅ |
 | 扩展库安装/绑定/解绑/删除 + 被绑定时的保护 | ✅ |
-| 带凭据代理走认证扩展 | ⚠️ 扩展生成与注入路径已验证；**真实代理的认证握手未实测**（本机没有可用代理） |
+| 带凭据代理走本机中继 | ✅ SOCKS5 用户名密码认证走 RFC 1929 握手、目标域名交给上游解析（实测 2026-11-23，临时浏览器出口与代理 IP 一致） |
 | MCP 工具清单 + 调用 + 鉴权 | ✅ |
 | 客户端注册 → 服务器可见 → 踢下线 → 拒绝重连 → 恢复 | ✅ 真机跨机验证（3.6 客户端 ↔ 3.5 服务器） |
-| 客户端打包产物（PyInstaller onefile） | ✅ Linux 产物实测可启动、`--selftest` 11 项全过 |
+| 客户端打包产物（PyInstaller onefile） | ✅ Linux 产物实测可启动、`--selftest` 14 项全过；Windows 便携版在云电脑真机运行 v0.8.41 |
 | 管理面板登录/鉴权/设备操作 | ✅ 13 项 HTTP 测试 + 真实浏览器点通、console 零报错 |
 | 设备注册表（幂等/踢下线不可自愈/只影响单台） | ✅ 13 项单测 |
-| **Windows 实机整体跑通** | ⬜ **未验证**。代码路径已按 Windows 分支单测（`test_windows_parity.py`），但没在真 Windows 上跑过 |
+| **Windows 实机整体跑通** | ✅ 云电脑 Windows 上跑 v0.8.41：4 个环境并发起、任务栏分组与徽标、扩展自动加载与数据同步、SOCKS5 DNS 设置均在真机验证 |
 | Windows 安装包（Inno Setup） | ✅ CI 用 Inno Setup 6.7.1 编译成功（4.6 秒，25.9MB）；`check-iss.py` 35 项静态检查全过 |
-| **Windows exe / 安装包实机运行** | ⬜ **未验证**。CI 验证了能构建、能过自检、能编译出合规的安装程序，但没在真 Windows 上双击安装过 |
-| **Windows 安装包（Inno Setup）** | ⚠️ 半验证。`.iss` 的静态检查（`packaging/windows/check-iss.py`，34 项）在本地与 CI 都跑；ISCC 编译在 `windows-latest` 上跑；但**没在真 Windows 上装过、卸过** |
-| 指纹能否过 browserscan | ⬜ 未验证。无 GPU 的 Linux 上 WebGL 拿不到真实显卡，必须到有显卡的 Windows 上测 |
-| 指纹种子的一致性（同种子两次启动是否同指纹） | ⬜ 未验证。当前测试机上的 Chromium 不是 fingerprint-chromium，`--fingerprint` 被忽略 |
+| **Windows 安装包（Inno Setup）实机运行** | ⚠️ CI 能构建并过静态检查；便携版在真机跑通，但安装版在真 Windows 上完整装/卸未复验 |
+| **Windows 安装包（Inno Setup）静态检查** | ✅ `packaging/windows/check-iss.py` 35 通过 / 0 失败 / 1 警告 / 1 跳过（共 37 项） |
+| 指纹能否过 browserscan | ⬜ 未验证。当前内核 ungoogled-chromium 157，`--fingerprint` 不被识别；四个环境指纹字段仍相同 |
+| 指纹种子的一致性（同种子两次启动是否同指纹） | ⬜ 未验证。需要 fingerprint-chromium 内核；试过 150 版与其 CDP 会话不兼容，已回退 |
 
 ## 五分钟上手
 
@@ -243,7 +246,7 @@ sudo docker compose up -d
 | [13-远程命令行协议](docs/13-远程命令行协议.md) | 远程命令行的接口契约（改形状先改这里） |
 | [14-远程命令行](docs/14-远程命令行.md) | **在面板里对某台电脑执行命令**、开关与安全边界 |
 | [16-代理与扩展包](docs/16-代理与扩展包.md) | **带密码的代理怎么跑通**、批量导入、扩展包、启动检测页 |
-| [CHANGELOG](CHANGELOG.md) | 0.2.0 相对 0.1.0 逐条改了什么 |
+| [CHANGELOG](CHANGELOG.md) | 各版本逐条改动（当前 0.8.41） |
 
 ## 自检脚本
 
@@ -257,7 +260,7 @@ uv pip install --python .venv/bin/python -e "./core[dev]" pytest-asyncio
 然后：
 
 ```bash
-# 单机：真开浏览器，把全部能力过一遍（63 项）
+# 单机：真开浏览器，把全部能力过一遍（69 项，未配 hub 时 4 项跳过）
 ZW_CORE=http://127.0.0.1:8730 ZW_ADMIN_TOKEN=xxx ZW_SYNC_PASSWORD=xxx \
   python scripts/e2e-check.py
 
@@ -265,7 +268,7 @@ ZW_CORE=http://127.0.0.1:8730 ZW_ADMIN_TOKEN=xxx ZW_SYNC_PASSWORD=xxx \
 ZW_A=http://192.168.3.6:8730 ZW_TA=xx ZW_B=http://192.168.3.5:8731 ZW_TB=xx \
   ZW_SYNC_PASSWORD=xx python scripts/e2e-cross-machine.py
 
-# 网关：Playwright 通过网关接管（20 项）
+# 网关：Playwright 通过网关接管（23 项）
 ZW_CORE=http://127.0.0.1:8730 ZW_ADMIN_TOKEN=xx node scripts/gateway-check.cjs
 ```
 
@@ -276,7 +279,7 @@ MIT。见 [LICENSE](LICENSE)。
 ## 已知限制（写在最前面，别当成 bug）
 
 1. **指纹质量取决于内核，不取决于本项目**。知纹管的是编排与同步，不是伪造指纹。用系统 Chrome 时 `--fingerprint` 会被忽略，多环境之间只剩 cookie 隔离。
-2. **无 GPU 的机器上 WebGL 拿不到真实显卡**（实测 `getContext('webgl')` 只能拿到 SwiftShader）。承担"真人身份"的环境请放在有显卡的机器上。
+2. **无 GPU 的机器上 WebGL 默认不可用**：可用 `ZW_SOFTWARE_GL=warp` 打开微软 Basic Render Driver（真实无显卡 Windows 的原生渲染路径），`swiftshader` 会暴露软件渲染字符串。有独立显卡的机器保持默认关闭。
 3. **同一环境同一时刻只能一个持有者**。这是刻意的，为了不让两台机器同时用一个号。
 4. **主密码丢了，远端快照就解不开了**。端到端加密的必然代价。
 5. **传输层是明文 HTTP**（局域网）。机密性靠包体自带加密，完整性靠 AEAD 认证标签。跨公网请走隧道，别直接开端口。
