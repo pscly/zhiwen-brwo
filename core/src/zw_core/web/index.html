@@ -1922,8 +1922,8 @@ function renderProfileDetail(p) {
   const lease = p.lease;
   const rows = [
     ['ID', p.id, true],
-    ['状态', stateChip(p.state), false],
-    ['引擎', `${esc(p.engine_version || '—')}`, false],
+    ['状态', stateChip(p.state), false, true],
+    ['引擎', p.engine_version || '—', false],
     ['内核路径', p.engine_path, true],
     ['指纹种子', p.fp_seed, true],
     ['平台', p.fp_platform || 'host', false],
@@ -1945,7 +1945,10 @@ function renderProfileDetail(p) {
     ['扩展', (p.extensions || []).length
       ? (p.extensions || []).map(x => `<span class="mono">${esc(String(x))}</span>`
           + ` <button class="btn xs ghost" data-act="ext-unbind" data-pid="${escAttr(p.id)}" data-slug="${escAttr(String(x))}">移除</button>`).join('<br>')
-      : '—（点上面的「应用包」给它装）', true],
+      : '尚未绑定扩展', true, !!p.extensions?.length],
+    ...(p.extensions?.length ? [[ '扩展支持', p.extensions_active === true
+      ? '当前内核支持加载扩展'
+      : (p.extensions_note || (p.extensions_active === false ? '当前内核不支持加载扩展' : '暂时无法确认，请在「运维」中检查内核。')), false ]] : []),
     ['重启策略', p.restart_policy || '—', false],
     ['同步', `${p.sync_state || '—'} · rev ${p.sync_revision || 0}${p.sync_key_fp ? ' · fp ' + p.sync_key_fp : ''}`, true],
     ['端口 / PID', `${p.cdp_port || '—'} / ${p.pid || '—'}`, true],
@@ -1967,15 +1970,16 @@ function renderProfileDetail(p) {
     <div class="card-h" style="margin-bottom:12px">
       <div style="min-width:0">
         <div class="fs15" style="font-weight:620">${esc(p.name)}</div>
-        <div class="faint fs11 mt1">${p.group_name ? esc(p.group_name) + ' · ' : ''}${(p.tags || []).join(' · ') || '无标签'}</div>
+        <div class="faint fs11 mt1">${p.group_name ? esc(p.group_name) + ' · ' : ''}${esc((p.tags || []).join(' · ') || '无标签')}</div>
       </div>
       <div class="grow"></div>
+      <button class="btn xs ghost" data-act="detail" data-id="${escAttr(p.id)}">刷新详情</button>
       ${stateChip(p.state)}
     </div>
     ${p.last_error ? `<div class="notice bad mb3"><span class="nic">⛔</span><div><b>最近错误</b><div class="mono fs11 mt1">${esc(p.last_error)}</div></div></div>` : ''}
 
     <div class="sect-h">字段</div>
-    <div class="kv">${rows.map(([k, v, mono]) => `<span class="kv-k">${esc(k)}</span><span class="kv-v ${mono ? 'mono' : ''}" style="${String(v).includes('\n') ? 'white-space:pre-wrap' : ''}">${typeof v === 'string' && v.startsWith('<span') ? v : esc(v)}</span>`).join('')}</div>
+    <div class="kv">${rows.map(([k, v, mono, trustedMarkup]) => `<span class="kv-k">${esc(k)}</span><span class="kv-v ${mono ? 'mono' : ''}" style="${String(v).includes('\n') ? 'white-space:pre-wrap' : ''}">${trustedMarkup ? v : esc(v)}</span>`).join('')}</div>
 
     <div class="sect-h">租约</div>
     ${leaseHtml}

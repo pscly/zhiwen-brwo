@@ -988,7 +988,8 @@ def test_extensions_active_resolves_engine_when_profile_path_empty(client, monke
 
     monkeypatch.setattr(eng_mod, "find_chrome", lambda *a, **k: marker)
 
-    def _fake_loadable(bin_path):
+    def _fake_loadable(bin_path, *, background=False):
+        assert background
         seen.append(str(bin_path))
         return (True, "")
 

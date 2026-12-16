@@ -182,8 +182,7 @@ def get_profile(ref: str) -> dict[str, Any]:
     # 实机验证过：官方 Chrome 157 判 False（忽略 --load-extension），
     # 用户需要能随时看到这个结论，而不是靠记忆。
     #
-    # 用探针结果（`engines.extensions_loadable` 有缓存，未知内核才真跑一次），
-    # **不启动浏览器**，所以给列表/详情加这个字段没有额外开销。
+    # 详情与内部读操作只读缓存，首次探测或失败重试在后台合并进行。
     if out.get("extensions"):
         try:
             # **`engine_path` 经常是空串**（环境没记具体内核，靠全局策略找），
@@ -195,7 +194,7 @@ def get_profile(ref: str) -> dict[str, Any]:
             _bin = Path(str(out.get("engine_path") or ""))
             if not str(out.get("engine_path") or "").strip():
                 _bin = engines.find_chrome(get_settings())
-            ok, note = engines.extensions_loadable(_bin)
+            ok, note = engines.extensions_loadable(_bin, background=True)
             # **`ok` 为 None 表示"探测没跑成"，必须原样传出，不能 `bool(None)→False`。**
             # 压成 False 会让界面把"不知道"显示成"不能加载"，用户据此以为插件坏了
             # （本次云电脑真机就是这个现象：WinError 5 → 显示不加载）。

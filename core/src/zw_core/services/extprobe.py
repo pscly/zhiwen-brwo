@@ -37,10 +37,11 @@ import logging
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -132,8 +133,9 @@ class _PageHandler(BaseHTTPRequestHandler):
         return
 
 
-def _start_page_server() -> tuple[HTTPServer, int]:
-    srv = HTTPServer(("127.0.0.1", 0), _PageHandler)
+def _start_page_server() -> tuple[ThreadingHTTPServer, int]:
+    # Chromium 可能先建一条空闲连接。并发处理，避免它挡住实际的页面请求。
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _PageHandler)
     port = int(srv.server_address[1])
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, port
@@ -229,9 +231,13 @@ def probe(engine_path: Path | str, *, timeout: float = 25.0, use_cache: bool = T
         dbg_port = _free_port()
         cmd = [
             str(bin_path), "--headless=new", "--no-sandbox", "--disable-gpu",
+            "--no-first-run", "--no-default-browser-check", "--no-proxy-server",
+            "--disable-background-networking", "--disable-component-update",
             f"--user-data-dir={udd}", f"--load-extension={ext_dir}",
             "--remote-debugging-address=127.0.0.1", f"--remote-debugging-port={dbg_port}", "about:blank",
         ]
+        if sys.platform == "darwin":
+            cmd.insert(1, "--use-mock-keychain")  # 临时空目录不需要访问系统钥匙串。
         from .proc import popen_hidden
 
         proc = popen_hidden(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -247,29 +253,26 @@ def probe(engine_path: Path | str, *, timeout: float = 25.0, use_cache: bool = T
             return {"loadable": None, "reason": "内核没有页面目标，无法判断扩展是否可加载",
                     "cached": False, "ms": int((time.time() - started) * 1000)}
 
-        from .cookies import run as _run
+        from .engines import local_debug_url
+        from .cookies import CDP, run as _run
 
         async def _check() -> str:
-            import websockets
-
-            async with websockets.connect(pages[0]["webSocketDebuggerUrl"],
-                                          max_size=None, open_timeout=8) as ws:
-                await ws.send(json.dumps({"id": 1, "method": "Page.navigate",
-                                          "params": {"url": f"http://127.0.0.1:{page_port}/"}}))
+            ws_url = ver.get("webSocketDebuggerUrl", "")
+            if not local_debug_url(ws_url, dbg_port):
+                raise ValueError("调试地址与本次探测不匹配")
+            async with CDP(ws_url, timeout=8) as cdp:
+                await cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{page_port}/"})
                 deadline = time.monotonic() + 10
                 page_loaded = False
                 while time.monotonic() < deadline:
-                    await ws.send(json.dumps({"id": 2, "method": "Runtime.evaluate",
-                                              "params": {"expression": "document.title",
-                                                         "returnByValue": True}}))
-                    raw = await asyncio.wait_for(ws.recv(), timeout=3)
-                    msg = json.loads(raw)
-                    if msg.get("id") == 2:
-                        title = (msg.get("result") or {}).get("result", {}).get("value")
-                        if title == PROBE_TITLE:
-                            return PROBE_TITLE
-                        if title == "probe":
-                            page_loaded = True
+                    response = await cdp.call("Runtime.evaluate", {
+                        "expression": "document.title", "returnByValue": True,
+                    }, timeout=4)
+                    title = (response.get("result") or {}).get("value")
+                    if title == PROBE_TITLE:
+                        return PROBE_TITLE
+                    if title == "probe":
+                        page_loaded = True
                     await asyncio.sleep(0.4)
                 if not page_loaded:
                     raise TimeoutError("没有读到本机探测页")
@@ -308,6 +311,7 @@ def probe(engine_path: Path | str, *, timeout: float = 25.0, use_cache: bool = T
         if srv is not None:
             try:
                 srv.shutdown()
+                srv.server_close()
             except Exception:
                 pass
         if proc is not None:

@@ -329,7 +329,7 @@ def _major_of(ver: str) -> int:
     return int(m.group(1)) if m else 0
 
 
-def extensions_loadable(bin_path: Path) -> tuple[bool | None, str]:
+def extensions_loadable(bin_path: Path, *, background: bool = False) -> tuple[bool | None, str]:
     """这个内核能不能通过命令行加载外部扩展。返回 (能?, 原因)。
 
     ## 为什么改成**实测**而不是看版本号
@@ -352,8 +352,17 @@ def extensions_loadable(bin_path: Path) -> tuple[bool | None, str]:
     from . import extprobe
 
     try:
-        r = extprobe.probe(bin_path)
+        if background:
+            r = extprobe.peek(bin_path)
+            if r is None:
+                if bin_path.is_file() and extprobe.probe_async(bin_path):
+                    return None, "检测中，请稍后刷新环境详情。"
+                return None, "暂时无法确认扩展支持情况，请在「运维」中检查内核。"
+        else:
+            r = extprobe.probe(bin_path)
     except Exception as exc:  # noqa: BLE001
+        if background:
+            return None, "检测暂时不可用，请稍后在「运维」中检查内核。"
         return False, (f"判断扩展能否被加载时出错（{type(exc).__name__}: {exc}），"
                        "已按不加载处理")
     # **三态**：True=能 / False=不能 / None=探测没跑成（不知道）。

@@ -1299,8 +1299,10 @@ def selftest(show_dialog: bool = True, *, report_lines: list[str] | None = None)
             if not getattr(sys, "frozen", False):
                 cmd.extend(["-m", "zw_core.client"])
                 env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
-            result = run_hidden([*cmd, "--selftest-probe"], cwd=root, env=env,
-                                timeout=85, stdout=subprocess.DEVNULL, check=False)
+            # Windows 无控制台启动器没有可继承的标准句柄。只重定向 stdout 时，
+            # 子进程报告全部通过后仍可能在刷新 stderr 时以 120 退出。
+            result = run_hidden([*cmd, "--selftest-probe"], cwd=root, env=env, timeout=85,
+                                stdin=subprocess.DEVNULL, capture_output=True, check=False)
             report = root / "client" / "selftest.txt"
             if report.is_file():
                 lines = report.read_text(encoding="utf-8").splitlines()

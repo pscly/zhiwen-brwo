@@ -26,8 +26,16 @@ def desktop(tmp_path, monkeypatch):
 
 
 def test_selftest_does_not_touch_live_database_identity_or_port(desktop, monkeypatch):
-    from zw_core.services import manager
+    import subprocess
+    from zw_core.services import manager, proc
 
+    run = proc.run_hidden
+
+    def isolated_probe(cmd, **kwargs):
+        assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["capture_output"]
+        return run(cmd, **kwargs)
+
+    monkeypatch.setattr(proc, "run_hidden", isolated_probe)
     client.save_config({"device_id": "zwd_regression_test", "custom": "keep"})
     contents = client.config_path().read_bytes()
     settings = config.get_settings()

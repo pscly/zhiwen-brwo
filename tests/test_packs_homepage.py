@@ -556,7 +556,7 @@ def test_apply_reports_extensions_will_not_load(tmp_path, monkeypatch):
         from zw_core.services import engines, extprobe, manager as mgr, packs
 
         # 探针结论：这个内核忽略 --load-extension（正式版 Chrome 的真实行为）
-        monkeypatch.setattr(extprobe, "probe", lambda *_a, **_k: {
+        monkeypatch.setattr(extprobe, "peek", lambda *_a, **_k: {
             "loadable": False, "reason": "实测：这个内核忽略 --load-extension（内容脚本没有执行）",
             "cached": False, "ms": 1})
 
@@ -573,6 +573,18 @@ def test_apply_reports_extensions_will_not_load(tmp_path, monkeypatch):
         assert "忽略" in out["extensions_note"]
         # 数据/代码这一半必须照常完成
         assert out["applied"][0]["slug"] == "probe"
+        # 没有缓存时只排后台任务。新建、查询、应用扩展包都不能等探针跑完。
+        sync_calls = []
+        queued = []
+        monkeypatch.setattr(extprobe, "peek", lambda path: None)
+        monkeypatch.setattr(extprobe, "probe", lambda *a, **kw: sync_calls.append(1))
+        monkeypatch.setattr(extprobe, "probe_async", lambda path: queued.append(path) or True)
+        fresh = mgr.create_profile({"name": "首次探测", "pack_ids": [pack["id"]]})
+        assert fresh["extensions_active"] is None and "检测中" in fresh["extensions_note"]
+        assert mgr.get_profile(fresh["id"])["extensions_active"] is None
+        assert queued and not sync_calls
+        monkeypatch.setattr(extprobe, "peek", lambda path: {"loadable": True})
+        assert mgr.get_profile(fresh["id"])["extensions_active"] is True
     finally:
         config.reset_settings()
         db.reset_db()
@@ -597,7 +609,7 @@ def test_apply_works_when_profile_has_no_engine_path(tmp_path, monkeypatch):
     try:
         from zw_core.services import engines, extprobe, manager as mgr, packs
 
-        monkeypatch.setattr(extprobe, "probe", lambda *_a, **_k: {
+        monkeypatch.setattr(extprobe, "peek", lambda *_a, **_k: {
             "loadable": False, "reason": "实测：这个内核忽略 --load-extension（内容脚本没有执行）",
             "cached": False, "ms": 1})
         src = tmp_path / "ext2"

@@ -264,7 +264,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const detailPending = new Promise(resolve => { releaseDetail = resolve; });
   await homePage.route('**/api/v1/profiles/desk0001',async route => {
     await detailPending;
-    await reply(route, mockProfiles[0]);
+    await reply(route, {...mockProfiles[0], tags:['<b>工作</b>'], fp_timezone:'<span>时区</span>',
+      extensions:['测试扩展'], extensions_active:null, extensions_note:'检测中，请稍后刷新环境详情。'});
   });
   const requested = homePage.waitForRequest('**/api/v1/profiles/desk0001');
   await homePage.locator('tr[data-row-id="desk0001"] [data-act="detail"]').first().click();
@@ -277,6 +278,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await (await responded).finished();
   await homePage.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(null)))));
   check('慢响应不会覆盖下一份表单', await homePage.locator('#drawer.open #f-name').count() === 1 && await homePage.inputValue('#f-name') === '写到一半的名称');
+  await homePage.keyboard.press('Escape');
+  await homePage.route('**/api/v1/profiles/desk0001/logs*', route => reply(route,{browser:[]}));
+  await homePage.locator('tr[data-row-id="desk0001"] [data-act="detail"]').first().click();
+  await homePage.locator('#drawer.open #drawer-title').filter({hasText:'示例环境 A'}).waitFor();
+  const content = await homePage.locator('#drawer-body').innerText();
+  check('环境详情按原文显示标签和时区', content.includes('<b>工作</b>') && content.includes('<span>时区</span>'));
+  check('扩展检测中可继续查看和刷新详情', content.includes('检测中') && (await homePage.locator('#drawer-body [data-act="detail"]').isEnabled()));
   await homePage.keyboard.press('Escape');
   await homePage.fill('#f-q','不存在的分组');
   await homePage.click('[data-act="reset-filters"]');
