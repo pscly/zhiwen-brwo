@@ -62,35 +62,40 @@ _devices: DeviceStore | None = None
 _shell_queue: ShellQueue | None = None
 # 进程启动时刻，主控台用它算"服务器已运行多久"
 _STARTED_AT = time.time()
-_shell_queue_lock = threading.Lock()
+# 并发的首次请求不能重复打开 SQLite 并协商 WAL，也要确保共享同一设备锁。
+_init_lock = threading.Lock()
 
 
 def store() -> Store:
     global _store
     if _store is None:
-        s = get_settings()
-        _store = Store(s.data_dir, keep_revisions=s.keep_revisions)
+        with _init_lock:
+            if _store is None:
+                s = get_settings()
+                _store = Store(s.data_dir, keep_revisions=s.keep_revisions)
     return _store
 
 
 def devices() -> DeviceStore:
     global _devices
     if _devices is None:
-        s = get_settings()
-        _devices = DeviceStore(s.data_dir / "devices.db")
+        with _init_lock:
+            if _devices is None:
+                s = get_settings()
+                _devices = DeviceStore(s.data_dir / "devices.db")
     return _devices
 
 
 def shell_queue() -> ShellQueue:
     """远程命令队列（懒加载单例）。
 
-    和其它两个单例不同，这里必须双检加锁：ShellQueue 的**状态在内存里**，
+    ShellQueue 的状态在内存里，
     如果两个并发首请求各自造一个实例，投递进来的命令只有其中一个看得见，
     设备另一侧就会永远空转。多一把锁比"偶发丢命令"便宜得多。
     """
     global _shell_queue
     if _shell_queue is None:
-        with _shell_queue_lock:
+        with _init_lock:
             if _shell_queue is None:
                 s = get_settings()
                 _shell_queue = ShellQueue(

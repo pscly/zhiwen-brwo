@@ -1,5 +1,69 @@
 
 
+def test_concurrent_first_enroll_uses_one_database(tmp_path, monkeypatch):
+    """两个以上设备同时连到刚启动的 Hub，只能有一个线程初始化数据库。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from types import SimpleNamespace
+    import time
+    from zw_hub import main
+
+    original = main.DeviceStore
+    starts = []
+    barrier = Barrier(8)
+
+    def slow_start(path):
+        starts.append(path)
+        time.sleep(.04)
+        return original(path)
+
+    monkeypatch.setattr(main, "_devices", None)
+    monkeypatch.setattr(main, "DeviceStore", slow_start)
+    monkeypatch.setattr(main, "get_settings", lambda: SimpleNamespace(data_dir=tmp_path))
+
+    def enroll(i):
+        barrier.wait(timeout=10)
+        return main.devices().enroll(f"zwd_parallel_{i:04d}")["device_id"]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        ids = list(pool.map(enroll, range(8)))
+    assert starts == [tmp_path / "devices.db"]
+    assert len(set(ids)) == main.devices().stats()["total"] == 8
+
+
+def test_old_device_database_upgraded_once(tmp_path, monkeypatch):
+    """保留旧设备信息，心跳和轮询无需反复改表。"""
+    import sqlite3
+    from contextlib import closing
+    from zw_hub.devices import DeviceStore
+
+    path = tmp_path / "devices.db"
+    with closing(sqlite3.connect(path)) as c:
+        c.executescript("""
+            CREATE TABLE devices (
+                device_id TEXT PRIMARY KEY, label TEXT, hostname TEXT, platform TEXT, arch TEXT,
+                app_version TEXT, status TEXT, note TEXT, first_seen REAL, last_seen REAL,
+                last_ip TEXT, revoked_at REAL, revoked_by TEXT
+            );
+            INSERT INTO devices(device_id, label, status, first_seen, last_seen)
+                VALUES ('zwd_existing_user','原有设备','active',0,0);
+        """)
+    store = DeviceStore(path)
+    statements = []
+    original = sqlite3.connect
+
+    def trace(*args, **kwargs):
+        c = original(*args, **kwargs)
+        c.set_trace_callback(statements.append)
+        return c
+
+    monkeypatch.setattr(sqlite3, "connect", trace)
+    store.touch("zwd_existing_user", stats={"autostart": True, "core_alive": True})
+    old = store.get("zwd_existing_user")
+    assert old["label"] == "原有设备" and old["autostart"] and old["core_alive"]
+    assert not any(sql.startswith(("ALTER TABLE", "PRAGMA journal_mode")) for sql in statements)
+
+
 def test_heartbeat_reports_autostart_state(tmp_path):
     """心跳要带 `autostart`，让主控台能区分"设备为什么离线"。
 

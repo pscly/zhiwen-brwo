@@ -191,6 +191,7 @@ CREATE TABLE IF NOT EXISTS devices (
   shell_enabled INTEGER NOT NULL DEFAULT 0,
   autostart    INTEGER,
   core_base    TEXT NOT NULL DEFAULT '',
+  core_alive   INTEGER,
   core_error   TEXT NOT NULL DEFAULT '',
   host_notice  TEXT NOT NULL DEFAULT '',
   inventory    TEXT NOT NULL DEFAULT ''
@@ -216,14 +217,26 @@ class DeviceStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        with self._conn() as c:
+        c = self._conn()
+        try:
+            c.execute("PRAGMA journal_mode=WAL")
             c.executescript(_DDL)
+            with c:
+                c.execute("BEGIN IMMEDIATE")
+                self._upgrade(c)
+        finally:
+            c.close()
 
-    def _conn(self) -> Any:
+    def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path, timeout=15, check_same_thread=False)
         c.row_factory = sqlite3.Row
-        c.execute("PRAGMA journal_mode=WAL")
-        # 老库补列（升级不能要求用户删库）
+        return c
+
+    @staticmethod
+    def _upgrade(c: sqlite3.Connection) -> None:
+        # 只在初始化时给旧库补列。显式核对列名，真实的写盘错误必须向上报告。
+        existing = {row["name"] for row in c.execute("PRAGMA table_info(devices)")}
+
         for col, ddl in (
             ("profiles", "INTEGER NOT NULL DEFAULT 0"),
             ("running", "INTEGER NOT NULL DEFAULT 0"),
@@ -248,11 +261,8 @@ class DeviceStore:
             # 不报上来时，服务器只能看到"在线但够不着"，无从解释。
             ("host_notice", "TEXT NOT NULL DEFAULT ''"),
         ):
-            try:
+            if col not in existing:
                 c.execute(f"ALTER TABLE devices ADD COLUMN {col} {ddl}")
-            except sqlite3.OperationalError:
-                pass  # 已经有了
-        return c
 
     # ── 注册 / 心跳 ───────────────────────────────────────
     def enroll(
