@@ -624,7 +624,8 @@ class LocalCore:
         try:
             import httpx
 
-            return httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=timeout, trust_env=False).status_code == 200
+            r = httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=timeout, trust_env=False)
+            return r.status_code == 200 and r.json().get("ok") is True
         except Exception:
             return False
 
@@ -722,7 +723,12 @@ class LocalCore:
         # 而且这种"静默接管"比报错更糟：界面一切正常，只是跑的是旧代码。
         # 所以这里记下对方的版本，不一致就**大声说出来**（GUI 会显示警告 +
         # 「使用当前版本」按钮，见 `take_over`）。
-        for cand in [self.port] + [self.port + i for i in range(1, self.PORT_SCAN)]:
+        ports = range(self.port, min(65536, self.port + self.PORT_SCAN))
+        for cand in ports:
+            # Windows 连接无监听的端口可能要等满 1.5 秒。能独占绑定就说明
+            # 这里没有服务。仍然查完剩余端口，避免遗漏上次回退到的实例。
+            if self._port_bindable(cand):
+                continue
             if self._health_on(cand):
                 self.actual_port = cand
                 self.attached = True
@@ -739,7 +745,7 @@ class LocalCore:
 
         # 首选端口被占（常见：另一个客户端实例 / 上次没退干净 / 别的程序）→ 往后找
         chosen = 0
-        for cand in [self.port] + [self.port + i for i in range(1, self.PORT_SCAN)]:
+        for cand in ports:
             if self._port_bindable(cand):
                 chosen = cand
                 break
@@ -854,9 +860,12 @@ class LocalCore:
             return False
         # 45 秒而不是 20：Windows 上冷启动要过杀软扫描，实测比 Linux 慢得多。
         # 但更重要的是下面那句错误信息 —— 光说"没起来"用户没法自查。
-        deadline = time.time() + 45
-        while time.time() < deadline:
-            if self._health_on(self.port):
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            if not self.thread.is_alive():
+                self.error = f"本机服务启动时退出（端口 {self.port}），请查看日志：{_log_hint()}"
+                return False
+            if self.server.started and self._health_on(self.port):
                 self.actual_port = self.port
                 return True
             time.sleep(0.25)

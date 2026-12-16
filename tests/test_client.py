@@ -362,9 +362,23 @@ def test_localcore_attaches_to_running_instance(tmp_path, monkeypatch):
     b = None
     try:
         assert a.start(device_id="zwd_attachcase12345678", hub_url="") is True, a.error
-        b = LocalCore(port=8755)
+        # 即使首选端口已空闲，也得找到后面的旧实例。空闲端口不发 HTTP，
+        # 否则 Windows 启动时会把十个连接超时串行等完。
+        b = LocalCore(port=a.live_port - 1)
+        bindable = b._port_bindable
+        monkeypatch.setattr(b, "_port_bindable", lambda p: p == b.port or bindable(p))
+        real_health = b._health_on
+        checked = []
+
+        def track_health(port):
+            checked.append(port)
+            return real_health(port)
+
+        monkeypatch.setattr(b, "_health_on", track_health)
         assert b.start(device_id="zwd_attachcase12345678", hub_url="") is True
         assert b.attached is True
+        assert b.live_port == a.live_port
+        assert checked == [a.live_port]
         # B 停止不能把 A 的服务关掉
         b.stop()
         assert a.is_running(), "第二个实例停止时误伤了第一个"
